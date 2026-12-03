@@ -22,14 +22,10 @@ Yêu cầu: pip install customtkinter pillow
 
 import os
 import sys
-import socket
-import threading
 import queue
 import time
 import random
-import json
 import uuid
-import base64
 import math
 import tempfile
 import subprocess
@@ -39,6 +35,8 @@ import tkinter.filedialog as fd
 import tkinter.messagebox as mb
 from PIL import Image, ImageDraw, ImageFont
 import customtkinter as ctk
+
+from tcp_chat import DOWNLOADS_DIR, NetworkManager, format_size
 
 # =============================================================================
 # 1. CẤU HÌNH GIAO DIỆN & BẢNG MÀU
@@ -75,25 +73,14 @@ THEMES = {
     "Sky": C_SKY
 }
 
-AVATAR_FILE = "avt.jpg"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+AVATAR_FILE = os.path.join(BASE_DIR, "avt.jpg")
 AVATAR_SIZE = 40
-UDP_PORT = 5001
-BROADCAST_IP = '<broadcast>'
-DOWNLOADS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Downloads")
-os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 
 
 # =============================================================================
 # 2. HÀM TIỆN ÍCH
 # =============================================================================
-def format_size(size_in_bytes):
-    if size_in_bytes < 1024:
-        return f"{size_in_bytes} B"
-    elif size_in_bytes < 1024 * 1024:
-        return f"{size_in_bytes / 1024:.1f} KB"
-    elif size_in_bytes < 1024 * 1024 * 1024:
-        return f"{size_in_bytes / (1024 * 1024):.1f} MB"
-    return f"{size_in_bytes / (1024 * 1024 * 1024):.1f} GB"
 
 
 def get_file_icon(filename):
@@ -557,349 +544,9 @@ def get_app_icon(name, size=20, color=None):
 
 
 # =============================================================================
-# 4. NETWORK MANAGER (UDP DISCOVERY + TCP SERVER & CLIENT + FILE P2P)
+# 4. NETWORK MANAGER (đã tách sang tcp_chat.py & udp_peer.py)
 # =============================================================================
-class NetworkManager:
-    def __init__(self, username, tcp_port, avatar_index, gui_queue):
-        self.username = username
-        self.tcp_port = tcp_port
-        self.avatar_index = avatar_index
-        self.status = "Online"
-        self.gui_queue = gui_queue
-        self.running = True
 
-        self.udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        self.udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            self.udp_socket.bind(('', UDP_PORT))
-        except Exception as e:
-            print(f"UDP Bind cảnh báo: {e}")
-
-        self.tcp_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.tcp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        for port_candidate in [self.tcp_port] + list(range(10000, 20000)):
-            try:
-                self.tcp_socket.bind(('', port_candidate))
-                self.tcp_port = port_candidate
-                break
-            except Exception:
-                continue
-        self.tcp_socket.listen(10)
-
-        self.incoming_files = {}
-        self.cancelled_transfers = set()
-        self.outgoing_files = {}
-
-    def start(self):
-        threading.Thread(target=self.broadcast_presence, daemon=True, name="UDP-Broadcaster").start()
-        threading.Thread(target=self.listen_for_peers, daemon=True, name="UDP-Listener").start()
-        threading.Thread(target=self.tcp_acceptor, daemon=True, name="TCP-Acceptor").start()
-
-    def update_profile(self, new_username, new_status, new_avatar_index):
-        self.username = new_username
-        self.status = new_status
-        self.avatar_index = new_avatar_index
-        self.broadcast_now()
-
-    def broadcast_now(self):
-        msg = f"HELLO|{self.username}|{self.tcp_port}|{self.status}|{self.avatar_index}"
-        try:
-            self.udp_socket.sendto(msg.encode('utf-8'), (BROADCAST_IP, UDP_PORT))
-        except Exception:
-            try:
-                self.udp_socket.sendto(msg.encode('utf-8'), ('255.255.255.255', UDP_PORT))
-            except Exception:
-                pass
-
-    def broadcast_presence(self):
-        while self.running:
-            self.broadcast_now()
-            time.sleep(3)
-
-    def listen_for_peers(self):
-        while self.running:
-            try:
-                data, addr = self.udp_socket.recvfrom(2048)
-                parts = data.decode('utf-8', errors='ignore').split('|')
-                if len(parts) >= 4 and parts[0] == "HELLO":
-                    peer_tcp_port = int(parts[2])
-                    peer_avatar = int(parts[4]) if len(parts) >= 5 and parts[4].lstrip('-').isdigit() else 0
-                    if peer_tcp_port == self.tcp_port:
-                        continue
-                    self.gui_queue.put({
-                        "action": "peer_heartbeat",
-                        "ip": addr[0],
-                        "port": peer_tcp_port,
-                        "username": parts[1],
-                        "status": parts[3],
-                        "avatar_index": peer_avatar,
-                        "timestamp": time.time()
-                    })
-            except Exception:
-                if not self.running:
-                    break
-
-    def tcp_acceptor(self):
-        while self.running:
-            try:
-                conn, addr = self.tcp_socket.accept()
-                threading.Thread(target=self.handle_tcp_connection, args=(conn, addr), daemon=True).start()
-            except Exception:
-                if not self.running:
-                    break
-
-    def handle_tcp_connection(self, conn, addr):
-        buffer = b""
-        with conn:
-            while self.running:
-                try:
-                    chunk = conn.recv(65536)
-                    if not chunk:
-                        break
-                    buffer += chunk
-                    while b'\n' in buffer:
-                        line, buffer = buffer.split(b'\n', 1)
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            self.process_packet(json.loads(line.decode('utf-8', errors='ignore')), addr)
-                        except Exception as json_err:
-                            print(f"Lỗi giải mã JSON packet: {json_err}")
-                except Exception:
-                    break
-
-    def process_packet(self, packet, addr):
-        pkt_type = packet.get("type")
-        sender = packet.get("sender", "Bạn bè")
-        sender_port = packet.get("sender_port", 0)
-        peer_id = f"{addr[0]}:{sender_port}" if sender_port else addr[0]
-        base = {"peer_ip": addr[0], "peer_port": sender_port, "peer_id": peer_id, "sender": sender}
-
-        if pkt_type == "text":
-            self.gui_queue.put({**base,
-                "action": "receive_msg",
-                "msg_id": packet.get("msg_id", str(uuid.uuid4())),
-                "content": packet.get("content", ""),
-                "reply_to": packet.get("reply_to"),
-                "timestamp": packet.get("timestamp", datetime.now().strftime("%H:%M")),
-                "reactions": packet.get("reactions", {})
-            })
-
-        elif pkt_type == "typing":
-            self.gui_queue.put({**base, "action": "receive_typing"})
-
-        elif pkt_type == "stop_typing":
-            self.gui_queue.put({**base, "action": "receive_stop_typing"})
-
-        elif pkt_type == "reaction":
-            self.gui_queue.put({**base,
-                "action": "receive_reaction",
-                "msg_id": packet.get("msg_id"),
-                "emoji": packet.get("emoji")
-            })
-
-        elif pkt_type == "file_meta":
-            self.gui_queue.put({**base,
-                "action": "file_incoming_request",
-                "file_id": packet.get("file_id"),
-                "filename": packet.get("filename"),
-                "filesize": packet.get("filesize", 0)
-            })
-
-        elif pkt_type == "file_accept":
-            self.gui_queue.put({
-                "action": "file_accepted_by_peer",
-                "file_id": packet.get("file_id"),
-                "peer_ip": addr[0],
-                "peer_port": sender_port
-            })
-
-        elif pkt_type == "file_cancel":
-            file_id = packet.get("file_id")
-            self.cancelled_transfers.add(file_id)
-            if file_id in self.incoming_files:
-                try:
-                    self.incoming_files[file_id]["file"].close()
-                    if os.path.exists(self.incoming_files[file_id]["path"]):
-                        os.remove(self.incoming_files[file_id]["path"])
-                except Exception:
-                    pass
-                del self.incoming_files[file_id]
-            self.gui_queue.put({
-                "action": "file_cancelled",
-                "file_id": file_id,
-                "reason": packet.get("reason", "Đối phương đã hủy chuyển file.")
-            })
-
-        elif pkt_type == "file_data":
-            file_id = packet.get("file_id")
-            if file_id in self.cancelled_transfers:
-                return
-            if file_id in self.incoming_files:
-                entry = self.incoming_files[file_id]
-                chunk_b64 = packet.get("chunk", "")
-                is_done = packet.get("done", False)
-
-                if chunk_b64:
-                    raw_data = base64.b64decode(chunk_b64.encode('ascii'))
-                    entry["file"].write(raw_data)
-                    entry["received"] += len(raw_data)
-
-                filesize = entry["size"]
-                received = entry["received"]
-                progress = min(1.0, received / filesize) if filesize > 0 else 1.0
-
-                if is_done or received >= filesize:
-                    entry["file"].close()
-                    save_path = entry["path"]
-                    del self.incoming_files[file_id]
-                    self.gui_queue.put({
-                        "action": "file_progress_update",
-                        "file_id": file_id,
-                        "progress": 1.0,
-                        "status": "Hoàn tất",
-                        "is_complete": True,
-                        "filepath": save_path
-                    })
-                else:
-                    now = time.time()
-                    # <--- CHỈ CẬP NHẬT GIAO DIỆN TỐI ĐA 10 LẦN/GIÂY
-                    if now - entry.get("last_update", 0) > 0.1:
-                        entry["last_update"] = now
-                        self.gui_queue.put({
-                            "action": "file_progress_update",
-                            "file_id": file_id,
-                            "progress": progress,
-                            "status": f"Đang nhận {int(progress*100)}% ({format_size(received)}/{format_size(filesize)})",
-                            "is_complete": False
-                        })
-
-    def send_tcp_packet(self, target_ip, target_port, packet_dict):
-        packet_dict["sender_port"] = self.tcp_port
-        packet_dict["sender"] = self.username
-
-        def task():
-            try:
-                line = json.dumps(packet_dict, ensure_ascii=False) + "\n"
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.settimeout(6)
-                s.connect((target_ip, target_port))
-                s.sendall(line.encode('utf-8'))
-                s.close()
-            except Exception:
-                pass
-        threading.Thread(target=task, daemon=True).start()
-
-    def accept_incoming_file(self, file_id, filename, filesize, sender_ip, sender_port):
-        base_name, ext = os.path.splitext(filename)
-        save_path = os.path.join(DOWNLOADS_DIR, filename)
-        counter = 1
-        while os.path.exists(save_path):
-            save_path = os.path.join(DOWNLOADS_DIR, f"{base_name}_{counter}{ext}")
-            counter += 1
-        try:
-            fp = open(save_path, "wb")
-            self.incoming_files[file_id] = {"file": fp, "path": save_path, "received": 0, "size": filesize}
-            self.send_tcp_packet(sender_ip, sender_port, {"type": "file_accept", "file_id": file_id})
-        except Exception as e:
-            self.gui_queue.put({"action": "file_cancelled", "file_id": file_id,
-                                "reason": f"Không thể tạo file lưu: {e}"})
-
-    def decline_incoming_file(self, file_id, sender_ip, sender_port):
-        self.cancelled_transfers.add(file_id)
-        self.send_tcp_packet(sender_ip, sender_port, {
-            "type": "file_cancel", "file_id": file_id, "reason": "Người nhận đã từ chối nhận file."
-        })
-
-    def cancel_transfer(self, file_id, target_ip=None, target_port=None):
-        self.cancelled_transfers.add(file_id)
-        if file_id in self.incoming_files:
-            try:
-                self.incoming_files[file_id]["file"].close()
-                if os.path.exists(self.incoming_files[file_id]["path"]):
-                    os.remove(self.incoming_files[file_id]["path"])
-            except Exception:
-                pass
-            del self.incoming_files[file_id]
-        if target_ip and target_port:
-            self.send_tcp_packet(target_ip, target_port, {
-                "type": "file_cancel", "file_id": file_id, "reason": "Người dùng đã hủy truyền file."
-            })
-
-    def send_file_stream(self, file_id, filepath, target_ip, target_port):
-        """Đọc file, chia chunk 32KB, Base64 và stream qua TCP"""
-        def task():
-            if not os.path.exists(filepath):
-                self.gui_queue.put({"action": "file_cancelled", "file_id": file_id, "reason": "Tệp tin không tồn tại!"})
-                return
-
-            filesize = os.path.getsize(filepath)
-            sent = 0
-            last_update = 0  # <--- BIẾN GIỚI HẠN TỐC ĐỘ CẬP NHẬT
-            try:
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.settimeout(10)
-                s.connect((target_ip, target_port))
-
-                with open(filepath, "rb") as f:
-                    while self.running:
-                        if file_id in self.cancelled_transfers:
-                            s.sendall((json.dumps({
-                                "type": "file_cancel", "file_id": file_id,
-                                "sender_port": self.tcp_port, "reason": "Người gửi đã hủy"
-                            }) + "\n").encode('utf-8'))
-                            break
-
-                        chunk = f.read(32768)
-                        if not chunk:
-                            s.sendall((json.dumps({
-                                "type": "file_data", "file_id": file_id, "chunk": "",
-                                "done": True, "sender_port": self.tcp_port
-                            }) + "\n").encode('utf-8'))
-                            self.gui_queue.put({
-                                "action": "file_progress_update", "file_id": file_id,
-                                "progress": 1.0, "status": "Hoàn tất", "is_complete": True
-                            })
-                            break
-
-                        sent += len(chunk)
-                        is_done = (sent >= filesize)
-                        s.sendall((json.dumps({
-                            "type": "file_data", "file_id": file_id,
-                            "chunk": base64.b64encode(chunk).decode('ascii'),
-                            "done": is_done, "sender_port": self.tcp_port
-                        }) + "\n").encode('utf-8'))
-                        
-                        now = time.time()
-                        # <--- CHỈ ĐẨY VÀO HÀNG ĐỢI NẾU ĐÃ QUA 0.1 GIÂY HOẶC ĐÃ XONG
-                        if is_done or (now - last_update > 0.1):
-                            last_update = now
-                            progress = min(1.0, sent / filesize) if filesize > 0 else 1.0
-                            self.gui_queue.put({
-                                "action": "file_progress_update", "file_id": file_id, "progress": progress,
-                                "status": ("Hoàn tất" if is_done else
-                                           f"Đang gửi {int(progress*100)}% ({format_size(sent)}/{format_size(filesize)})"),
-                                "is_complete": is_done
-                            })
-                            
-                        if is_done:
-                            break
-                        time.sleep(0.005)
-                s.close()
-            except Exception as e:
-                self.gui_queue.put({"action": "file_cancelled", "file_id": file_id,
-                                    "reason": f"Lỗi gửi file: {e}"})
-        threading.Thread(target=task, daemon=True, name="FileSenderStream").start()
-
-    def stop(self):
-        self.running = False
-        for sock in (self.udp_socket, self.tcp_socket):
-            try:
-                sock.close()
-            except Exception:
-                pass
 
 # =============================================================================
 # 5. TOAST NOTIFICATION
@@ -2245,6 +1892,7 @@ class AppGUI(ctk.CTk):
     def process_queue(self):
         handlers = {
             "peer_heartbeat": self.handle_peer_heartbeat,
+            "peer_offline": self.handle_peer_offline,
             "receive_msg": self.handle_incoming_message,
             "receive_typing": self.handle_peer_typing,
             "receive_stop_typing": self.handle_peer_stop_typing,
@@ -2297,6 +1945,15 @@ class AppGUI(ctk.CTk):
             self.sidebar.add_or_update_peer(p)
             if changed and self.current_peer_id == peer_id:
                 self.chat_window.update_header(p)
+
+    def handle_peer_offline(self, task):
+        peer_id = f"{task['ip']}:{task['port']}"
+        if peer_id in self.peers:
+            if self.current_peer_id == peer_id:
+                self.chat_window.set_active_peer(None)
+                self.current_peer_id = None
+            self.sidebar.remove_peer(peer_id)
+            del self.peers[peer_id]
 
     def check_peer_timeouts(self):
         """>10s không có HELLO -> Offline; >13s -> xóa khỏi sidebar"""

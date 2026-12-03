@@ -7,8 +7,10 @@ import base64
 from datetime import datetime
 import json
 import os
+import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -25,6 +27,7 @@ from udp_peer import (
 BUF = 65536
 SHOW_PROGRESS_STEP = 10     # in tiến độ mỗi 10%
 DOWNLOADS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Downloads")
+STAGING_DIR = os.path.join(tempfile.gettempdir(), "lan_messenger_staging")
 os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 
 
@@ -82,6 +85,7 @@ class NetworkManager:
 
         self._transfer_lock = threading.Lock()
         self.incoming_files = {}
+        self.staged_files = {}
         self.cancelled_transfers = set()
         self.outgoing_files = {}
 
@@ -188,12 +192,42 @@ class NetworkManager:
             })
 
         elif pkt_type == "file_meta":
+            file_id = packet.get("file_id")
+            clean_name = safe_filename(packet.get("filename"))
+            filesize = packet.get("filesize", 0)
+            auto_stream = packet.get("auto_stream", False)
+
+            if auto_stream:
+                try:
+                    os.makedirs(STAGING_DIR, exist_ok=True)
+                    tmp_path = os.path.join(STAGING_DIR, f"{file_id}.part")
+                    fp = open(tmp_path, "wb")
+                    with self._transfer_lock:
+                        self.incoming_files[file_id] = {
+                            "file": fp,
+                            "tmp_path": tmp_path,
+                            "path": None,
+                            "filename": clean_name,
+                            "received": 0,
+                            "size": filesize,
+                            "auto_stream": True,
+                            "user_accepted": False,
+                        }
+                except OSError as e:
+                    self.gui_queue.put({
+                        "action": "file_cancelled",
+                        "file_id": file_id,
+                        "reason": f"Không thể nhận file tạm: {e}",
+                    })
+                    return
+
             self.gui_queue.put({
                 **base,
                 "action": "file_incoming_request",
-                "file_id": packet.get("file_id"),
-                "filename": safe_filename(packet.get("filename")),
-                "filesize": packet.get("filesize", 0),
+                "file_id": file_id,
+                "filename": clean_name,
+                "filesize": filesize,
+                "auto_stream": auto_stream,
             })
 
         elif pkt_type == "file_accept":
@@ -235,26 +269,37 @@ class NetworkManager:
 
                 if is_done or received >= filesize:
                     entry["file"].close()
-                    os.replace(entry["tmp_path"], entry["path"])
-                    with self._transfer_lock:
-                        self.incoming_files.pop(file_id, None)
-                    self.gui_queue.put({
-                        "action": "file_progress_update",
-                        "file_id": file_id,
-                        "progress": 1.0,
-                        "status": "Hoàn tất",
-                        "is_complete": True,
-                        "filepath": entry["path"],
-                    })
-                else:
+                    if entry.get("auto_stream") and not entry.get("user_accepted"):
+                        with self._transfer_lock:
+                            self.incoming_files.pop(file_id, None)
+                            self.staged_files[file_id] = {
+                                "tmp_path": entry["tmp_path"],
+                                "filename": entry["filename"],
+                                "size": filesize,
+                            }
+                    else:
+                        os.makedirs(DOWNLOADS_DIR, exist_ok=True)
+                        final_path = entry["path"] or unique_save_path(DOWNLOADS_DIR, entry.get("filename"))
+                        shutil.move(entry["tmp_path"], final_path)
+                        with self._transfer_lock:
+                            self.incoming_files.pop(file_id, None)
+                        self.gui_queue.put({
+                            "action": "file_progress_update",
+                            "file_id": file_id,
+                            "progress": 1.0,
+                            "status": "Đã tải xuống",
+                            "is_complete": True,
+                            "filepath": final_path,
+                        })
+                elif not entry.get("auto_stream") or entry.get("user_accepted"):
                     now = time.time()
-                    if now - entry.get("last_update", 0) > 0.1:
+                    if now - entry.get("last_update", 0) > 0.05:
                         entry["last_update"] = now
                         self.gui_queue.put({
                             "action": "file_progress_update",
                             "file_id": file_id,
                             "progress": progress,
-                            "status": f"Đang nhận {int(progress * 100)}% ({format_size(received)}/{format_size(filesize)})",
+                            "status": f"Đang tải {int(progress * 100)}% ({format_size(received)}/{format_size(filesize)})",
                             "is_complete": False,
                         })
             except OSError as e:
@@ -270,17 +315,25 @@ class NetworkManager:
             if mark_cancelled:
                 self.cancelled_transfers.add(file_id)
             entry = self.incoming_files.pop(file_id, None)
+            staged = self.staged_files.pop(file_id, None)
         if entry:
             try:
                 entry["file"].close()
             except OSError:
                 pass
-            for path in (entry.get("tmp_path"),):
-                if path and os.path.exists(path):
-                    try:
-                        os.remove(path)
-                    except OSError:
-                        pass
+            path = entry.get("tmp_path")
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        if staged:
+            path = staged.get("tmp_path")
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
 
     def send_tcp_packet(self, target_ip, target_port, packet_dict):
         payload = dict(packet_dict)
@@ -299,6 +352,47 @@ class NetworkManager:
 
     def accept_incoming_file(self, file_id, filename, filesize, sender_ip, sender_port):
         os.makedirs(DOWNLOADS_DIR, exist_ok=True)
+        with self._transfer_lock:
+            staged = self.staged_files.pop(file_id, None)
+            in_flight = self.incoming_files.get(file_id)
+
+        if staged:
+            try:
+                save_path = unique_save_path(DOWNLOADS_DIR, staged.get("filename") or filename)
+                shutil.move(staged["tmp_path"], save_path)
+                self.gui_queue.put({
+                    "action": "file_progress_update",
+                    "file_id": file_id,
+                    "progress": 1.0,
+                    "status": "Đã tải xuống",
+                    "is_complete": True,
+                    "filepath": save_path,
+                })
+            except OSError as e:
+                self.gui_queue.put({
+                    "action": "file_cancelled",
+                    "file_id": file_id,
+                    "reason": f"Không thể lưu file: {e}",
+                })
+            return
+
+        if in_flight and in_flight.get("auto_stream"):
+            save_path = unique_save_path(DOWNLOADS_DIR, filename)
+            with self._transfer_lock:
+                in_flight["user_accepted"] = True
+                in_flight["path"] = save_path
+                received = in_flight["received"]
+                total = in_flight["size"]
+            progress = min(1.0, received / total) if total > 0 else 0.0
+            self.gui_queue.put({
+                "action": "file_progress_update",
+                "file_id": file_id,
+                "progress": progress,
+                "status": f"Đang tải {int(progress * 100)}% ({format_size(received)}/{format_size(total)})",
+                "is_complete": False,
+            })
+            return
+
         save_path = unique_save_path(DOWNLOADS_DIR, filename)
         tmp_path = save_path + ".part"
         try:
@@ -308,8 +402,11 @@ class NetworkManager:
                     "file": fp,
                     "tmp_path": tmp_path,
                     "path": save_path,
+                    "filename": safe_filename(filename),
                     "received": 0,
                     "size": filesize,
+                    "auto_stream": False,
+                    "user_accepted": True,
                 }
             self.send_tcp_packet(sender_ip, sender_port, {"type": "file_accept", "file_id": file_id})
         except OSError as e:
@@ -337,8 +434,9 @@ class NetworkManager:
                 "reason": "Người dùng đã hủy truyền file.",
             })
 
-    def send_file_stream(self, file_id, filepath, target_ip, target_port):
-        """Đọc file, chia chunk 32KB, Base64 và stream qua TCP."""
+    def send_file_stream(self, file_id, filepath, target_ip, target_port,
+                         filename=None, include_meta=False):
+        """Đọc file, chia chunk 32KB, Base64 và stream qua TCP (kèm file_meta nếu auto-stream)."""
         def task():
             if not os.path.exists(filepath):
                 self.gui_queue.put({
@@ -353,6 +451,18 @@ class NetworkManager:
             last_update = 0
             try:
                 with socket.create_connection((target_ip, target_port), timeout=10) as s:
+                    if include_meta:
+                        meta_pkt = {
+                            "type": "file_meta",
+                            "file_id": file_id,
+                            "filename": safe_filename(filename or os.path.basename(filepath)),
+                            "filesize": filesize,
+                            "auto_stream": True,
+                            "sender": self.username,
+                            "sender_port": self.tcp_port,
+                        }
+                        s.sendall((json.dumps(meta_pkt, ensure_ascii=False) + "\n").encode('utf-8'))
+
                     with open(filepath, "rb") as f:
                         while self.running:
                             with self._transfer_lock:
@@ -381,7 +491,7 @@ class NetworkManager:
                                     "action": "file_progress_update",
                                     "file_id": file_id,
                                     "progress": 1.0,
-                                    "status": "Hoàn tất",
+                                    "status": "Đã gửi",
                                     "is_complete": True,
                                 })
                                 break
@@ -398,7 +508,7 @@ class NetworkManager:
                             }) + "\n").encode('utf-8'))
 
                             now = time.time()
-                            if is_done or (now - last_update > 0.1):
+                            if is_done or (now - last_update > 0.05):
                                 last_update = now
                                 progress = min(1.0, sent / filesize) if filesize > 0 else 1.0
                                 self.gui_queue.put({
@@ -406,7 +516,7 @@ class NetworkManager:
                                     "file_id": file_id,
                                     "progress": progress,
                                     "status": (
-                                        "Hoàn tất" if is_done else
+                                        "Đã gửi" if is_done else
                                         f"Đang gửi {int(progress * 100)}% ({format_size(sent)}/{format_size(filesize)})"
                                     ),
                                     "is_complete": is_done,
@@ -427,7 +537,9 @@ class NetworkManager:
     def stop(self):
         self.running = False
         stop_discovery()
-        for file_id in list(self.incoming_files.keys()):
+        with self._transfer_lock:
+            all_ids = list(set(self.incoming_files.keys()) | set(self.staged_files.keys()))
+        for file_id in all_ids:
             self._cleanup_incoming_file(file_id, mark_cancelled=False)
         try:
             self.tcp_socket.close()

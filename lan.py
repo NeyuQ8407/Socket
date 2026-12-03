@@ -710,16 +710,18 @@ class MessageBubble(ctk.CTkFrame):
         self.text_label.pack(padx=18, pady=(8 if reply_to else 12, 12), anchor="w")
 
         # Reaction
-        self.reaction_badge_frame = ctk.CTkFrame(content_col, fg_color="transparent",width=0, height=0)
-        self.reaction_badge_frame.pack(anchor="e" if self.is_mine else "w", padx=10, pady=(2, 0))
-        self.render_reaction_badges()
+        self.reaction_badge_frame = ctk.CTkFrame(content_col, fg_color="transparent")
 
         # Giờ + ✓✓ (tin của mình)
+        self._meta_frame = None
         if self.is_mine:
             meta = ctk.CTkFrame(content_col, fg_color="transparent")
             meta.pack(anchor="e", padx=4, pady=(2, 2))
             ctk.CTkLabel(meta, text="", image=get_app_icon("check2", 14, "#B7A39A")).pack(side="right", padx=(4, 0))
             ctk.CTkLabel(meta, text=raw_time, font=("Arial", 10), text_color="#B7A39A").pack(side="right")
+            self._meta_frame = meta
+
+        self.render_reaction_badges()
 
         for w in (self.bubble_frame, self.text_label, outer, content_col):
             w.bind("<Enter>", self._on_enter)
@@ -764,23 +766,63 @@ class MessageBubble(ctk.CTkFrame):
             pass
 
     def _show_quick_react(self):
+        old_popup = getattr(self, "_react_popup", None)
+        if old_popup is not None:
+            try:
+                if old_popup.winfo_exists():
+                    old_popup.destroy()
+                    self._react_popup = None
+                    return
+            except Exception:
+                pass
+
         popup = ctk.CTkToplevel(self)
+        self._react_popup = popup
         popup.overrideredirect(True)
         popup.configure(fg_color=C_WHITE)
         popup.attributes("-topmost", True)
         frame = ctk.CTkFrame(popup, fg_color=C_WHITE, corner_radius=20, border_width=1, border_color=C_BORDER)
         frame.pack(padx=2, pady=2)
+
+        def pick_emoji(em):
+            if self.on_react:
+                self.on_react(self.msg_id, em)
+            try:
+                if popup.winfo_exists():
+                    popup.destroy()
+            except Exception:
+                pass
+            self._react_popup = None
+
         for emo in ["❤️", "😂", "👍", "🥰", "😮", "😢"]:
             ctk.CTkButton(
                 frame, text=emo, width=36, height=36, corner_radius=18, fg_color="transparent",
                 hover_color=C_HOVER, font=("Segoe UI Emoji", 16),
-                command=lambda e=emo: [self.on_react(self.msg_id, e) if self.on_react else None, popup.destroy()]
+                command=lambda e=emo: pick_emoji(e)
             ).pack(side="left", padx=3, pady=6)
+
         popup.update_idletasks()
-        x = self.winfo_rootx() + (200 if not self.is_mine else 0)
-        y = self.winfo_rooty() - popup.winfo_height() - 6
-        popup.geometry(f"+{x}+{max(0, y)}")
-        popup.bind("<FocusOut>", lambda e: popup.destroy())
+        pw, ph = popup.winfo_reqwidth(), popup.winfo_reqheight()
+        bx = self.bubble_frame.winfo_rootx()
+        bw = self.bubble_frame.winfo_width()
+        by = self.bubble_frame.winfo_rooty()
+        x = (bx + bw - pw) if self.is_mine else bx
+        x = max(8, min(x, self.winfo_screenwidth() - pw - 8))
+        y = max(8, by - ph - 6)
+        popup.geometry(f"+{x}+{y}")
+
+        def close_if_unfocused():
+            try:
+                if not popup.winfo_exists():
+                    return
+                fw = popup.focus_get()
+                if fw is None or fw.winfo_toplevel() != popup:
+                    popup.destroy()
+                    self._react_popup = None
+            except Exception:
+                pass
+
+        popup.bind("<FocusOut>", lambda e: popup.after(160, close_if_unfocused))
         popup.focus_set()
 
     def show_context_menu(self, event):
@@ -803,20 +845,33 @@ class MessageBubble(ctk.CTkFrame):
     def render_reaction_badges(self):
         for w in self.reaction_badge_frame.winfo_children():
             w.destroy()
-        if not self.reactions:
-            return
-        for emo, users in self.reactions.items():
-            count = len(users) if isinstance(users, list) else int(users)
-            if count > 0:
-                pill = ctk.CTkFrame(self.reaction_badge_frame, fg_color="#FBF1EC", corner_radius=12,
-                                    border_width=1, border_color=C_BORDER)
-                pill.pack(side="left", padx=2)
-                ctk.CTkLabel(pill, text=f"{emo} {count}", font=("Segoe UI Emoji", 11),
-                             text_color=C_TEXT).pack(padx=8, pady=1)
+        has_any = False
+        if self.reactions:
+            for emo, users in self.reactions.items():
+                count = len(users) if isinstance(users, list) else int(users)
+                if count > 0:
+                    has_any = True
+                    pill = ctk.CTkFrame(self.reaction_badge_frame, fg_color="#FBF1EC", corner_radius=12,
+                                        border_width=1, border_color=C_BORDER)
+                    pill.pack(side="left", padx=2)
+                    lbl = ctk.CTkLabel(pill, text=f"{emo} {count}", font=("Segoe UI Emoji", 11),
+                                       text_color=C_TEXT)
+                    lbl.pack(padx=8, pady=1)
+                    if self.on_react:
+                        for w in (pill, lbl):
+                            w.bind("<Button-1>", lambda e, em=emo: self.on_react(self.msg_id, em))
+        if has_any:
+            pack_kw = {"anchor": "e" if self.is_mine else "w", "padx": 10, "pady": (2, 0)}
+            if getattr(self, "_meta_frame", None) is not None:
+                pack_kw["before"] = self._meta_frame
+            self.reaction_badge_frame.pack(**pack_kw)
+        else:
+            self.reaction_badge_frame.pack_forget()
 
     def update_reactions(self, reactions_dict):
         self.reactions = reactions_dict
         self.render_reaction_badges()
+        self.update_idletasks()
 
     def update_theme_color(self, new_color):
         if self.is_mine:
@@ -843,7 +898,7 @@ class FileTransferCard(ctk.CTkFrame):
         self.is_mine = is_mine
         self.filename = file_data.get("filename", "Tệp tin")
         self.filesize = file_data.get("filesize", 0)
-        self.status = file_data.get("status", "Chờ xác nhận...")
+        self.status = file_data.get("status", "Đang gửi...")
         self.progress = file_data.get("progress", 0.0)
         self.filepath = file_data.get("filepath", "")
         self.timestamp = file_data.get("timestamp", "")
@@ -882,15 +937,16 @@ class FileTransferCard(ctk.CTkFrame):
         ctk.CTkLabel(mid, text=format_size(self.filesize), font=("Arial", 12),
                      text_color=C_GRAY, anchor="w").pack(anchor="w")
 
-        pb_row = ctk.CTkFrame(mid, fg_color="transparent")
-        pb_row.pack(anchor="w", pady=(6, 0))
-        self.pb = ctk.CTkProgressBar(pb_row, width=230, height=6, corner_radius=3,
+        self.pb_row = ctk.CTkFrame(mid, fg_color="transparent")
+        self.pb = ctk.CTkProgressBar(self.pb_row, width=230, height=6, corner_radius=3,
                                      fg_color="#F0D3CA", progress_color=C_CORAL)
         self.pb.pack(side="left")
         self.pb.set(self.progress)
-        self.pct_lbl = ctk.CTkLabel(pb_row, text=f"{int(self.progress * 100)}%", font=("Arial", 10, "bold"),
+        self.pct_lbl = ctk.CTkLabel(self.pb_row, text=f"{int(self.progress * 100)}%", font=("Arial", 10, "bold"),
                                     text_color=C_GRAY, width=40)
         self.pct_lbl.pack(side="left", padx=(6, 0))
+        self._pb_visible = False
+        self._sync_progress_visibility()
 
         self.btn_frame = ctk.CTkFrame(body, fg_color="transparent", width=0, height=0)
         self.btn_frame.pack(side="right", padx=(14, 0))
@@ -900,10 +956,35 @@ class FileTransferCard(ctk.CTkFrame):
         self.status_lbl = ctk.CTkLabel(self.bottom_row, text=self.status, font=("Arial", 10, "italic"),
                                        text_color=C_GRAY, anchor="w")
         self.status_lbl.pack(side="left")
+        self.check_lbl = ctk.CTkLabel(self.bottom_row, text="", image=get_app_icon("check2", 13, "#B7A39A"))
         ctk.CTkLabel(self.bottom_row, text=self.timestamp, font=("Arial", 10),
                      text_color="#B7A39A").pack(side="right")
+        self._check_visible = False
+        self._sync_check_visibility()
 
         self.render_action_buttons()
+
+    def _should_show_progress(self):
+        s = self.status.lower()
+        return ("đang gửi" in s or "đang tải" in s or "đang nhận" in s)
+
+    def _sync_check_visibility(self):
+        show = self.is_mine and ("đã gửi" in self.status.lower())
+        if show and not self._check_visible:
+            self.check_lbl.pack(side="right", padx=(4, 0))
+            self._check_visible = True
+        elif not show and self._check_visible:
+            self.check_lbl.pack_forget()
+            self._check_visible = False
+
+    def _sync_progress_visibility(self):
+        show = self._should_show_progress()
+        if show and not self._pb_visible:
+            self.pb_row.pack(anchor="w", pady=(6, 0))
+            self._pb_visible = True
+        elif not show and self._pb_visible:
+            self.pb_row.pack_forget()
+            self._pb_visible = False
 
     def _icon_btn(self, icon, cmd, big=True, fg=C_WHITE, color="#5E534D"):
         sz = 40 if big else 28
@@ -916,20 +997,18 @@ class FileTransferCard(ctk.CTkFrame):
             w.destroy()
         s = self.status.lower()
 
-        if "chờ xác nhận" in s or "yêu cầu" in s:
+        if "chờ" in s or "yêu cầu" in s or "nhận file" in s or "nhấn để tải" in s:
             if not self.is_mine:
                 self._icon_btn("download", lambda: self.on_accept(self.file_id) if self.on_accept else None).pack(side="left", padx=2)
-                self._icon_btn("close", lambda: self.on_decline(self.file_id) if self.on_decline else None,
-                               big=False, fg="#F6D9D0", color="#7C6A62").pack(side="left", padx=2)
             else:
                 self._icon_btn("close", lambda: self.on_cancel(self.file_id) if self.on_cancel else None,
                                big=False, fg="#F6D9D0", color="#7C6A62").pack(side="left", padx=2)
 
-        elif "đang gửi" in s or "đang nhận" in s:
+        elif "đang gửi" in s or "đang tải" in s or "đang nhận" in s:
             self._icon_btn("close", lambda: self.on_cancel(self.file_id) if self.on_cancel else None,
                            big=False, fg="#F6D9D0", color="#7C6A62").pack(side="left", padx=2)
 
-        elif "hoàn tất" in s or "hoàn thành" in s:
+        elif "đã tải" in s or "hoàn tất" in s or "hoàn thành" in s:
             if not self.is_mine:
                 self._icon_btn("folder", lambda: self.on_open_folder(self.filepath) if self.on_open_folder else None).pack(side="left", padx=2)
 
@@ -948,8 +1027,10 @@ class FileTransferCard(ctk.CTkFrame):
             self.status = status_text
             
             def state_level(s):
-                if "chờ" in s or "yêu cầu" in s: return 1
-                if "đang" in s: return 2
+                if "chờ" in s or "yêu cầu" in s or "nhận file" in s or "nhấn để tải" in s:
+                    return 1
+                if "đang" in s:
+                    return 2
                 return 3
                 
             if state_level(old_status) != state_level(new_status):
@@ -968,11 +1049,15 @@ class FileTransferCard(ctk.CTkFrame):
                 
         if needs_repack:
             self.render_action_buttons()
+        self._sync_progress_visibility()
+        self._sync_check_visibility()
 
     def set_status(self, status_text):
         self.status = status_text
         self.status_lbl.configure(text=status_text)
         self.render_action_buttons()
+        self._sync_progress_visibility()
+        self._sync_check_visibility()
 
 
 # =============================================================================
@@ -1184,10 +1269,28 @@ class ChatWindow(ctk.CTkFrame):
                      text_color="#B9A79E").pack(pady=(12, 0))
 
     # ------------------------------------------------------------ hội thoại
+    def _reset_composer(self):
+        """Xóa tin nhắn nháp, khung trả lời, emoji picker và thanh tìm kiếm khi đổi hội thoại."""
+        try:
+            prev_state = self.msg_entry.cget("state")
+            self.msg_entry.configure(state="normal")
+            self.msg_entry.delete(0, "end")
+            if prev_state == "disabled":
+                self.msg_entry.configure(state="disabled")
+        except Exception:
+            pass
+        self.cancel_reply()
+        if hasattr(self, "emoji_picker") and self.emoji_picker.winfo_ismapped():
+            self.emoji_picker.hide()
+        if hasattr(self, "search_bar_frame") and self.search_bar_frame.winfo_ismapped():
+            self.search_var.set("")
+            self.search_bar_frame.grid_forget()
+
     def set_active_peer(self, peer_dict):
         self.current_peer = peer_dict
         self.hide_menu()
         self.show_typing(False)
+        self._reset_composer()
         if not peer_dict:
             self.empty_state_frame.place(relx=0, rely=0, relwidth=1, relheight=1)
             self.empty_state_frame.lift()
@@ -1438,17 +1541,21 @@ class ChatWindow(ctk.CTkFrame):
 # 10. SIDEBAR
 # =============================================================================
 class Sidebar(ctk.CTkFrame):
-    def __init__(self, master, avatars, my_profile, on_select_peer, on_open_settings):
+    def __init__(self, master, avatars, my_profile, on_select_peer, on_open_settings,
+                 on_unhide_peer=None, on_unhide_all=None):
         super().__init__(master, width=340, corner_radius=24, fg_color=C_SIDEBAR)
         self.avatars = avatars
         self.my_profile = my_profile
         self.on_select_peer = on_select_peer
         self.on_open_settings = on_open_settings
+        self.on_unhide_peer = on_unhide_peer
+        self.on_unhide_all = on_unhide_all
 
         self.peer_cards = {}
         self.peer_data_map = {}
         self.active_peer_id = None
         self.current_filter = "All"
+        self.showing_hidden = False
         self._visible_order = None
 
         self.pack_propagate(False)
@@ -1507,18 +1614,44 @@ class Sidebar(ctk.CTkFrame):
                                         hover_color=C_HOVER, command=lambda: self.on_tab_click("Unread"))
         self.tab_unread.grid(row=0, column=2, padx=(4, 0), sticky="ew")
 
-        # 4. Tiêu đề danh sách
+        # 4. Tiêu đề danh sách + nút xem/hiện lại hội thoại đã ẩn
         title_row = ctk.CTkFrame(self, fg_color="transparent")
         title_row.pack(fill="x", padx=18, pady=(0, 6))
         ctk.CTkLabel(title_row, image=get_app_icon("friends", 20, "#3E3430"), text="").pack(side="left")
-        ctk.CTkLabel(title_row, text="Danh sách bạn bè", font=("Arial", 14, "bold"),
-                     text_color=C_TEXT).pack(side="left", padx=8)
+        self.list_title_lbl = ctk.CTkLabel(title_row, text="Danh sách bạn bè", font=("Arial", 14, "bold"),
+                                           text_color=C_TEXT)
+        self.list_title_lbl.pack(side="left", padx=8)
+        self.hidden_btn = ctk.CTkButton(
+            title_row, text="Đã ẩn (0)", height=26, corner_radius=13,
+            font=("Arial", 11, "bold"), fg_color=C_PROFILE, text_color=C_CORAL_DARK,
+            hover_color=C_HOVER, command=self.toggle_hidden_view
+        )
+        self._hidden_btn_visible = False
+
+        self.restore_bar = ctk.CTkFrame(self, fg_color="transparent", height=0)
+        self.restore_bar.pack(fill="x", padx=14)
+        self.restore_all_btn = ctk.CTkButton(
+            self.restore_bar, text="Hiện lại tất cả cuộc trò chuyện đã ẩn", height=32, corner_radius=14,
+            font=("Arial", 12, "bold"), fg_color="#FBE6DF", text_color=C_CORAL_DARK,
+            hover_color=C_SELECTED, command=self._handle_restore_all
+        )
+        self._restore_all_visible = False
 
         # 5. Danh sách
         self.peer_list_scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.peer_list_scroll.pack(fill="both", expand=True, padx=6, pady=(0, 8))
 
+    def toggle_hidden_view(self):
+        self.showing_hidden = not self.showing_hidden
+        self._visible_order = None
+        self.filter_peers()
+
+    def _handle_restore_all(self):
+        if self.on_unhide_all:
+            self.on_unhide_all()
+
     def on_tab_click(self, tab_name):
+        self.showing_hidden = False
         self.current_filter = tab_name
         for name, btn in [("All", self.tab_all), ("Online", self.tab_online), ("Unread", self.tab_unread)]:
             if name == tab_name:
@@ -1639,6 +1772,10 @@ class Sidebar(ctk.CTkFrame):
             c["frame"].configure(fg_color="transparent")
 
     def on_peer_click(self, peer_id):
+        if self.showing_hidden or self.peer_data_map.get(peer_id, {}).get("hidden"):
+            if self.on_unhide_peer:
+                self.on_unhide_peer(peer_id)
+                return
         self.active_peer_id = peer_id
         for pid, c in self.peer_cards.items():
             c["frame"].configure(fg_color=C_SELECTED if pid == peer_id else "transparent")
@@ -1649,22 +1786,58 @@ class Sidebar(ctk.CTkFrame):
             self.peer_cards[peer_id]["frame"].configure(fg_color=C_HOVER if is_hover else "transparent")
 
     def filter_peers(self):
-        """Lọc theo từ khóa + tab; chỉ sắp xếp lại khi danh sách hiển thị thay đổi"""
+        """Lọc theo từ khóa + tab (hoặc danh sách đã ẩn); chỉ sắp xếp lại khi danh sách thay đổi."""
         q = self.search_entry.get().strip().lower()
+        hidden_count = sum(1 for d in self.peer_data_map.values() if d.get("hidden"))
+        if self.showing_hidden and hidden_count == 0:
+            self.showing_hidden = False
+
         visible = []
         for pid, data in self.peer_data_map.items():
-            if pid not in self.peer_cards or data.get("hidden"):
+            if pid not in self.peer_cards:
                 continue
-            ok = q in data["username"].lower()
-            if self.current_filter == "Online":
-                ok = ok and data.get("status") == "Online"
-            elif self.current_filter == "Unread":
-                ok = ok and data.get("unread", 0) > 0
-            if ok:
-                visible.append(pid)
+            is_hidden = bool(data.get("hidden"))
+            if self.showing_hidden:
+                if not is_hidden:
+                    continue
+                if q in data["username"].lower():
+                    visible.append(pid)
+            else:
+                if is_hidden:
+                    continue
+                ok = q in data["username"].lower()
+                if self.current_filter == "Online":
+                    ok = ok and data.get("status") == "Online"
+                elif self.current_filter == "Unread":
+                    ok = ok and data.get("unread", 0) > 0
+                if ok:
+                    visible.append(pid)
 
         total = sum(1 for d in self.peer_data_map.values() if not d.get("hidden"))
         self.tab_all.configure(text=f"All  {total}" if total else "All")
+
+        if self.showing_hidden:
+            self.list_title_lbl.configure(text=f"Hội thoại đã ẩn ({hidden_count})")
+            self.hidden_btn.configure(text="Quay lại", fg_color=C_CORAL, text_color=C_WHITE)
+            if not self._hidden_btn_visible:
+                self.hidden_btn.pack(side="right")
+                self._hidden_btn_visible = True
+            if not self._restore_all_visible:
+                self.restore_all_btn.pack(fill="x", pady=(0, 6))
+                self._restore_all_visible = True
+        else:
+            self.list_title_lbl.configure(text="Danh sách bạn bè")
+            if self._restore_all_visible:
+                self.restore_all_btn.pack_forget()
+                self._restore_all_visible = False
+            if hidden_count > 0:
+                self.hidden_btn.configure(text=f"Đã ẩn ({hidden_count})", fg_color=C_PROFILE, text_color=C_CORAL_DARK)
+                if not self._hidden_btn_visible:
+                    self.hidden_btn.pack(side="right")
+                    self._hidden_btn_visible = True
+            elif self._hidden_btn_visible:
+                self.hidden_btn.pack_forget()
+                self._hidden_btn_visible = False
 
         if visible == self._visible_order:
             return
@@ -1863,7 +2036,8 @@ class AppGUI(ctk.CTk):
         my_profile_data = {"username": self.my_username, "port": self.network_manager.tcp_port,
                            "status": self.my_status, "avatar_index": self.my_avatar_index}
         self.sidebar = Sidebar(self, self.avatars, my_profile_data,
-                               on_select_peer=self.select_peer, on_open_settings=self.open_profile_settings)
+                               on_select_peer=self.select_peer, on_open_settings=self.open_profile_settings,
+                               on_unhide_peer=self.restore_hidden_peer, on_unhide_all=self.restore_all_hidden_peers)
         self.sidebar.grid(row=1, column=0, sticky="nsew", padx=(20, 10), pady=(0, 20))
 
         self.chat_window = ChatWindow(
@@ -1974,6 +2148,9 @@ class AppGUI(ctk.CTk):
         self.after(3000, self.check_peer_timeouts)
 
     def select_peer(self, peer_id):
+        if self.typing_stop_timer and self.current_peer_id and self.current_peer_id != peer_id:
+            self.cancel_stop_typing_timer()
+            self.send_stop_typing()
         self.current_peer_id = peer_id
         if not peer_id or peer_id not in self.peers:
             self.chat_window.set_active_peer(None)
@@ -1988,6 +2165,25 @@ class AppGUI(ctk.CTk):
             self.peers[peer_id]["hidden"] = False
             self.sidebar._visible_order = None
             self.sidebar.filter_peers()
+
+    def restore_hidden_peer(self, peer_id):
+        self.sidebar.showing_hidden = False
+        self.unhide_peer(peer_id)
+        self.sidebar.on_peer_click(peer_id)
+        if peer_id in self.peers:
+            self.toast.show(f"Đã hiển thị lại cuộc trò chuyện với {self.peers[peer_id]['username']}.", "info")
+
+    def restore_all_hidden_peers(self):
+        restored = 0
+        for p in self.peers.values():
+            if p.get("hidden"):
+                p["hidden"] = False
+                restored += 1
+        self.sidebar.showing_hidden = False
+        self.sidebar._visible_order = None
+        self.sidebar.filter_peers()
+        if restored:
+            self.toast.show(f"Đã hiển thị lại {restored} cuộc trò chuyện.", "success")
 
     # --- TIN NHẮN ---
     def send_text_message(self, content, reply_to=None):
@@ -2134,8 +2330,8 @@ class AppGUI(ctk.CTk):
         now_str = datetime.now().strftime("%H:%M")
 
         file_obj = {"type": "file", "file_id": file_id, "filename": filename, "filesize": filesize,
-                    "filepath": filepath, "is_mine": True, "status": "Chờ xác nhận...", "progress": 0.0,
-                    "timestamp": now_str, "ip": peer["ip"], "port": peer["port"]}
+                    "filepath": filepath, "is_mine": True, "status": "Đang gửi...",
+                    "progress": 0.0, "timestamp": now_str, "ip": peer["ip"], "port": peer["port"]}
         self.conversations[self.current_peer_id].append(file_obj)
         self.chat_window.render_file_card(file_obj, **self.file_callbacks(file_obj))
 
@@ -2145,16 +2341,17 @@ class AppGUI(ctk.CTk):
         self.network_manager.outgoing_files[file_id] = {
             "filepath": filepath, "target_ip": peer["ip"], "target_port": peer["port"]
         }
-        self.network_manager.send_tcp_packet(peer["ip"], peer["port"], {
-            "type": "file_meta", "file_id": file_id, "filename": filename, "filesize": filesize
-        })
+        self.network_manager.send_file_stream(
+            file_id, filepath, peer["ip"], peer["port"],
+            filename=filename, include_meta=True,
+        )
 
     def handle_file_request(self, task):
         peer_id = self.find_or_create_peer_id(task["peer_ip"], task["peer_port"])
         now_str = datetime.now().strftime("%H:%M")
         file_obj = {"type": "file", "file_id": task["file_id"], "filename": task["filename"],
                     "filesize": task["filesize"], "sender": task["sender"], "is_mine": False,
-                    "status": "Yêu cầu gửi file...", "progress": 0.0, "timestamp": now_str,
+                    "status": "Nhấn để tải về", "progress": 0.0, "timestamp": now_str,
                     "ip": task["peer_ip"], "port": task["peer_port"]}
         self.conversations.setdefault(peer_id, []).append(file_obj)
         self.unhide_peer(peer_id)
@@ -2170,12 +2367,12 @@ class AppGUI(ctk.CTk):
             if peer_id in self.peers:
                 self.peers[peer_id]["unread"] += 1
                 self.sidebar.update_unread(peer_id, self.peers[peer_id]["unread"])
-            self.toast.show(f"{task['sender']} muốn gửi cho bạn file: {task['filename']}", "info")
+            self.toast.show(f"{task['sender']} đã gửi cho bạn file: {task['filename']}", "info")
 
     def accept_file_transfer(self, file_id, filename, filesize, sender_ip, sender_port):
-        self.update_file_item(file_id, status="Đang nhận...")
+        self.update_file_item(file_id, status="Đang tải...")
         if file_id in self.chat_window.rendered_file_cards:
-            self.chat_window.rendered_file_cards[file_id].set_status("Đang nhận...")
+            self.chat_window.rendered_file_cards[file_id].set_status("Đang tải...")
         self.network_manager.accept_incoming_file(file_id, filename, filesize, sender_ip, sender_port)
 
     def decline_file_transfer(self, file_id, sender_ip, sender_port):
@@ -2261,7 +2458,7 @@ class AppGUI(ctk.CTk):
         self.toast.show("Đã làm sạch lịch sử trò chuyện.", "info")
 
     def hide_conversation(self, peer_dict):
-        """Ẩn khỏi danh sách; tự hiện lại khi có tin nhắn mới"""
+        """Ẩn khỏi danh sách; tự hiện lại khi có tin nhắn mới hoặc bấm 'Đã ẩn' ở sidebar."""
         peer_id = peer_dict.get("peer_id")
         if peer_id in self.peers:
             self.peers[peer_id]["hidden"] = True
@@ -2270,7 +2467,7 @@ class AppGUI(ctk.CTk):
         self.sidebar.filter_peers()
         self.current_peer_id = None
         self.chat_window.set_active_peer(None)
-        self.toast.show("Đã ẩn cuộc trò chuyện (sẽ hiện lại khi có tin mới).", "info")
+        self.toast.show("Đã ẩn cuộc trò chuyện. Bấm nút 'Đã ẩn' ở danh sách để hiện lại.", "info")
 
     def on_closing(self):
         if self.network_manager:

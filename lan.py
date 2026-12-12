@@ -2432,7 +2432,7 @@ class AppGUI(ctk.CTk):
                     return pid
         return peer_id
 
-    def open_profile_settings(self):
+    def open_profile_settings(self):    
         ProfileWindow(self, self.my_username, self.my_avatar_index, self.my_status, on_save=self.on_save_profile)
 
     def on_save_profile(self, new_name, new_avatar_index, new_status):

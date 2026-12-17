@@ -4,6 +4,8 @@
 Các máy tự phát hiện nhau qua UDP broadcast, sau đó chat và gửi file trực tiếp qua TCP.
 Không cần máy chủ trung tâm.
 
+Báo cáo và minh chứng: [Báo cáo đồ án](Socket.pdf) · [Phân tích gói tin Wireshark](UDP_Handshaking.pdf).
+
 Dự án gồm ba file Python, phải đặt cùng một thư mục:
 
 | File | Vai trò |
@@ -24,8 +26,8 @@ Dự án gồm ba file Python, phải đặt cùng một thư mục:
 Tải hoặc clone mã nguồn, rồi mở terminal tại thư mục chứa các file `.py`:
 
 ```bash
-git clone <địa-chỉ-repo>
-cd <tên-thư-mục>
+git clone https://github.com/NeyuQ8407/Socket.git
+cd Socket
 ```
 
 Chỉ chạy CLI: không cần cài gì thêm.
@@ -38,7 +40,7 @@ pip install customtkinter pillow
 
 Trên Linux, nếu gặp lỗi thiếu Tk, cài gói hệ thống tương ứng, ví dụ `sudo apt install python3-tk`.
 
-Lưu ý: chạy `lan.py` cần đủ các file tài nguyên mà nó tham chiếu (ảnh avatar, logo). Nếu thiếu, chương trình sẽ báo lỗi khi khởi động. Kiểm tra phần import và đường dẫn ảnh ở đầu `lan.py` để biết cần những file nào.
+GUI tự vẽ logo và dùng avatar mặc định khi không có ảnh avatar riêng.
 
 ### Tường lửa
 

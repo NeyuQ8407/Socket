@@ -19,7 +19,7 @@ Dự án gồm ba file Python, phải đặt cùng một thư mục:
 - Python 3.9 trở lên
 - Hệ điều hành: Windows, Linux hoặc macOS
 - Các máy phải nằm trong cùng một mạng LAN hoặc Wi-Fi (hoặc cùng mạng ảo như Hamachi/Radmin VPN)
-- Chỉ dùng thư viện chuẩn cho bản CLI. Bản GUI cần thêm thư viện bên ngoài (xem mục 2)
+- CLI dùng `prompt_toolkit` để giữ dòng đang nhập. GUI dùng CustomTkinter và Pillow (xem mục 2).
 
 ## 2. Cài đặt
 
@@ -30,7 +30,11 @@ git clone https://github.com/NeyuQ8407/Socket.git
 cd Socket
 ```
 
-Chỉ chạy CLI: không cần cài gì thêm.
+Cài thư viện để CLI giữ dòng đang gõ khi tin nhắn đến. Nếu thiếu thư viện này, CLI dùng chế độ nhập cơ bản.
+
+~~~bash
+python -m pip install prompt_toolkit
+~~~
 
 Chạy GUI: cài thư viện giao diện.
 
@@ -69,7 +73,8 @@ Các lệnh trong CLI:
 
 | Lệnh | Tác dụng |
 |---|---|
-| `/list` | Xem người đang online (đánh số) |
+| `/list` | Xem số thứ tự, tên, IP, cổng TCP và trạng thái |
+| `/status online` hoặc `/status away` | Đổi trạng thái và phát HELLO ngay |
 | `/chat <tên hoặc số>` | Mở chat với một người |
 | `<nội dung>` | Gửi tin nhắn cho người đang chat |
 | `/send <đường_dẫn_file>` | Gửi file cho người đang chat |
@@ -113,8 +118,8 @@ python tcp_chat.py Bob 5002
 
 Trên Bob, gõ `/list`. Sau khoảng 3 giây phải thấy Alice trong danh sách. Tiếp theo:
 
-1. Bob gõ `/chat Alice`, rồi gõ một tin nhắn. Tin phải hiện trên terminal của Alice.
-2. Alice gõ `/chat Bob` và trả lời. Kiểm tra tin đi được hai chiều.
+1. Alice gõ `/status away`. Bob kiểm tra trạng thái Away trong danh sách rồi mở chat. Bob gõ `/chat Alice`, rồi gõ một tin nhắn. Alice nhận thông báo tin chưa đọc nếu chưa chọn Bob.
+2. Alice gõ `/chat Bob` để xem lại tin chưa đọc và trả lời. Thử gửi khi bên kia đang gõ để kiểm tra bản nháp.
 3. Bob gõ `/send <một file nhỏ>`. Alice phải thấy thông báo nhận file và file xuất hiện trong `Downloads/`.
 4. Bob gõ `/leave`, rồi `/quit`. Alice phải thấy Bob biến mất khỏi `/list` gần như ngay lập tức (nhờ gói BYE).
 
@@ -157,7 +162,7 @@ Hai dòng mã băm phải giống hệt nhau. Trên Linux/macOS dùng `sha256sum
 
 ### 4.5 Bắt gói tin bằng Wireshark (tùy chọn)
 
-- Bộ lọc `udp.port == 9999` để xem gói HELLO/BYE broadcast mỗi 3 giây.
+- Bộ lọc `udp.port == 9999` để xem HELLO định kỳ mỗi 3 giây và BYE khi thoát.
 - Bộ lọc `tcp.port == <cổng>` để xem bắt tay TCP ba bước và dữ liệu.
 - Với test trên một máy, chọn **Npcap Loopback Adapter** (cần cài Npcap với tùy chọn hỗ trợ loopback).
 - Với test trên hai máy, chọn đúng card mạng đang có IP trong dải LAN (`ipconfig` để kiểm tra).
@@ -180,4 +185,4 @@ Hai dòng mã băm phải giống hệt nhau. Trên Linux/macOS dùng `sha256sum
 - Không giới hạn kích thước file nhận được.
 - Chỉ hoạt động trong một mạng LAN/Wi-Fi hoặc mạng ảo; không hỗ trợ kết nối qua Internet.
 - CLI và GUI dùng hai giao thức khác nhau, không tương thích.
-- Bản CLI không tự dò cổng: cổng phải được chỉ định và phải còn trống.
+- Bản CLI không tự dò cổng: cổng mặc định là 5001 và cổng được chọn phải còn trống.

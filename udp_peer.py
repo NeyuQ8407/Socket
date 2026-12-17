@@ -26,6 +26,7 @@ _my_profile = {
 _broadcast_sock = None
 _on_heartbeat_cb = None
 _on_bye_cb = None
+_on_timeout_cb = None
 
 
 def get_local_ips():
@@ -204,6 +205,9 @@ def check_timeouts():
                        if now - d['last_seen'] > PEER_TIMEOUT]
             for k in expired:
                 del online_peers[k]
+        if _on_timeout_cb is not None:
+            for key in expired:
+                _on_timeout_cb(*key)
 
 
 def get_online_peers():
@@ -220,9 +224,9 @@ def get_online_peers():
 
 
 def start_discovery(my_username, my_tcp_port, status="Online", avatar_index=0,
-                    on_heartbeat=None, on_bye=None, udp_port=UDP_PORT):
+                    on_heartbeat=None, on_bye=None, udp_port=UDP_PORT, on_timeout=None):
     """Hàm duy nhất mà phần còn lại của chương trình cần gọi."""
-    global _on_heartbeat_cb, _on_bye_cb
+    global _on_heartbeat_cb, _on_bye_cb, _on_timeout_cb
     clean_username = _sanitize_field(my_username)
     with _profile_lock:
         _my_profile['username'] = clean_username
@@ -236,6 +240,7 @@ def start_discovery(my_username, my_tcp_port, status="Online", avatar_index=0,
 
     _on_heartbeat_cb = on_heartbeat
     _on_bye_cb = on_bye
+    _on_timeout_cb = on_timeout
 
     stop_event.clear()
     for target, args in (

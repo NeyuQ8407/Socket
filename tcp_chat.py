@@ -83,7 +83,7 @@ class NetworkManager:
         self.tcp_socket.listen(10)
         self.tcp_socket.settimeout(1.0)
 
-        self._transfer_lock = threading.Lock()
+        self._transfer_lock = threading.RLock()
         self.incoming_files = {}
         self.staged_files = {}
         self.cancelled_transfers = set()
@@ -139,6 +139,20 @@ class NetworkManager:
                     break
 
     def handle_tcp_connection(self, conn, addr):
+        transfers = set()
+        try:
+            self._read_packets(conn, addr, transfers)
+        finally:
+            with self._transfer_lock:
+                for file_id in transfers:
+                    if file_id in self.incoming_files:
+                        self._fail_transfer(file_id, "Mất kết nối khi đang nhận tệp.")
+
+    def _fail_transfer(self, file_id, reason):
+        self._cleanup_incoming_file(file_id, mark_cancelled=True)
+        self.gui_queue.put({"action": "file_cancelled", "file_id": file_id, "reason": reason})
+
+    def _read_packets(self, conn, addr, transfers):
         buffer = b""
         with conn:
             while self.running:
@@ -153,7 +167,14 @@ class NetworkManager:
                         if not line:
                             continue
                         try:
-                            self.process_packet(json.loads(line.decode('utf-8', errors='ignore')), addr)
+                            packet = json.loads(line.decode("utf-8"))
+                            kind = packet.get("type")
+                            if kind in ("file_meta", "file_data"):
+                                file_id = packet["file_id"]
+                                if kind == "file_data" or packet.get("auto_stream"):
+                                    transfers.add(file_id)
+                                    conn.settimeout(30)
+                            self.process_packet(packet, addr)
                         except Exception as json_err:
                             print(f"Lỗi giải mã JSON packet: {json_err}")
                 except OSError:
@@ -248,67 +269,74 @@ class NetworkManager:
             })
 
         elif pkt_type == "file_data":
-            file_id = packet.get("file_id")
             with self._transfer_lock:
-                if file_id in self.cancelled_transfers or file_id not in self.incoming_files:
-                    return
-                entry = self.incoming_files[file_id]
+                self._receive_file_chunk(packet)
 
-            chunk_b64 = packet.get("chunk", "")
-            is_done = packet.get("done", False)
+    def _receive_file_chunk(self, packet):
+        file_id = packet.get("file_id")
+        if file_id in self.cancelled_transfers or file_id not in self.incoming_files:
+            return
+        entry = self.incoming_files[file_id]
 
-            try:
-                if chunk_b64:
-                    raw_data = base64.b64decode(chunk_b64.encode('ascii'))
-                    entry["file"].write(raw_data)
-                    entry["received"] += len(raw_data)
+        chunk_b64 = packet.get("chunk", "")
+        is_done = packet.get("done", False)
 
-                filesize = entry["size"]
-                received = entry["received"]
-                progress = min(1.0, received / filesize) if filesize > 0 else 1.0
+        try:
+            if chunk_b64:
+                raw_data = base64.b64decode(chunk_b64, validate=True)
+                entry["file"].write(raw_data)
+                entry["received"] += len(raw_data)
 
-                if is_done or received >= filesize:
-                    entry["file"].close()
-                    if entry.get("auto_stream") and not entry.get("user_accepted"):
-                        with self._transfer_lock:
-                            self.incoming_files.pop(file_id, None)
-                            self.staged_files[file_id] = {
-                                "tmp_path": entry["tmp_path"],
-                                "filename": entry["filename"],
-                                "size": filesize,
-                            }
-                    else:
-                        os.makedirs(DOWNLOADS_DIR, exist_ok=True)
-                        final_path = entry["path"] or unique_save_path(DOWNLOADS_DIR, entry.get("filename"))
-                        shutil.move(entry["tmp_path"], final_path)
-                        with self._transfer_lock:
-                            self.incoming_files.pop(file_id, None)
-                        self.gui_queue.put({
-                            "action": "file_progress_update",
-                            "file_id": file_id,
-                            "progress": 1.0,
-                            "status": "Đã tải xuống",
-                            "is_complete": True,
-                            "filepath": final_path,
-                        })
-                elif not entry.get("auto_stream") or entry.get("user_accepted"):
-                    now = time.time()
-                    if now - entry.get("last_update", 0) > 0.05:
-                        entry["last_update"] = now
-                        self.gui_queue.put({
-                            "action": "file_progress_update",
-                            "file_id": file_id,
-                            "progress": progress,
-                            "status": f"Đang tải {int(progress * 100)}% ({format_size(received)}/{format_size(filesize)})",
-                            "is_complete": False,
-                        })
-            except OSError as e:
-                self._cleanup_incoming_file(file_id, mark_cancelled=True)
-                self.gui_queue.put({
-                    "action": "file_cancelled",
-                    "file_id": file_id,
-                    "reason": f"Lỗi ghi file: {e}",
-                })
+            filesize = entry["size"]
+            received = entry["received"]
+            progress = min(1.0, received / filesize) if filesize > 0 else 1.0
+
+            if received > filesize or (is_done and received != filesize):
+                self._fail_transfer(file_id, f"Sai kích thước tệp ({received}/{filesize} byte).")
+                return
+
+            if received == filesize:
+                entry["file"].close()
+                if entry.get("auto_stream") and not entry.get("user_accepted"):
+                    with self._transfer_lock:
+                        self.incoming_files.pop(file_id, None)
+                        self.staged_files[file_id] = {
+                            "tmp_path": entry["tmp_path"],
+                            "filename": entry["filename"],
+                            "size": filesize,
+                        }
+                else:
+                    os.makedirs(DOWNLOADS_DIR, exist_ok=True)
+                    final_path = entry["path"] or unique_save_path(DOWNLOADS_DIR, entry.get("filename"))
+                    shutil.move(entry["tmp_path"], final_path)
+                    with self._transfer_lock:
+                        self.incoming_files.pop(file_id, None)
+                    self.gui_queue.put({
+                        "action": "file_progress_update",
+                        "file_id": file_id,
+                        "progress": 1.0,
+                        "status": "Đã tải xuống",
+                        "is_complete": True,
+                        "filepath": final_path,
+                    })
+            elif not entry.get("auto_stream") or entry.get("user_accepted"):
+                now = time.time()
+                if now - entry.get("last_update", 0) > 0.05:
+                    entry["last_update"] = now
+                    self.gui_queue.put({
+                        "action": "file_progress_update",
+                        "file_id": file_id,
+                        "progress": progress,
+                        "status": f"Đang tải {int(progress * 100)}% ({format_size(received)}/{format_size(filesize)})",
+                        "is_complete": False,
+                    })
+        except (OSError, ValueError) as e:
+            self._cleanup_incoming_file(file_id, mark_cancelled=True)
+            self.gui_queue.put({
+                "action": "file_cancelled",
+                "file_id": file_id,
+                "reason": f"Lỗi ghi file: {e}",
+            })
 
     def _cleanup_incoming_file(self, file_id, mark_cancelled=False):
         with self._transfer_lock:
@@ -345,8 +373,8 @@ class NetworkManager:
                 line = json.dumps(payload, ensure_ascii=False) + "\n"
                 with socket.create_connection((target_ip, target_port), timeout=6) as s:
                     s.sendall(line.encode('utf-8'))
-            except OSError:
-                pass
+            except OSError as error:
+                self.gui_queue.put({"action": "send_error", "reason": str(error)})
 
         threading.Thread(target=task, daemon=True).start()
 
@@ -354,7 +382,23 @@ class NetworkManager:
         os.makedirs(DOWNLOADS_DIR, exist_ok=True)
         with self._transfer_lock:
             staged = self.staged_files.pop(file_id, None)
+            if file_id in self.cancelled_transfers:
+                return
             in_flight = self.incoming_files.get(file_id)
+            if in_flight and in_flight.get("auto_stream"):
+                in_flight["user_accepted"] = True
+                in_flight["path"] = unique_save_path(DOWNLOADS_DIR, filename)
+                received = in_flight["received"]
+                total = in_flight["size"]
+                progress = min(1.0, received / total) if total > 0 else 0.0
+                self.gui_queue.put({
+                    "action": "file_progress_update",
+                    "file_id": file_id,
+                    "progress": progress,
+                    "status": f"Đang tải {int(progress * 100)}% ({format_size(received)}/{format_size(total)})",
+                    "is_complete": False,
+                })
+                return
 
         if staged:
             try:
@@ -374,23 +418,6 @@ class NetworkManager:
                     "file_id": file_id,
                     "reason": f"Không thể lưu file: {e}",
                 })
-            return
-
-        if in_flight and in_flight.get("auto_stream"):
-            save_path = unique_save_path(DOWNLOADS_DIR, filename)
-            with self._transfer_lock:
-                in_flight["user_accepted"] = True
-                in_flight["path"] = save_path
-                received = in_flight["received"]
-                total = in_flight["size"]
-            progress = min(1.0, received / total) if total > 0 else 0.0
-            self.gui_queue.put({
-                "action": "file_progress_update",
-                "file_id": file_id,
-                "progress": progress,
-                "status": f"Đang tải {int(progress * 100)}% ({format_size(received)}/{format_size(total)})",
-                "is_complete": False,
-            })
             return
 
         save_path = unique_save_path(DOWNLOADS_DIR, filename)
@@ -417,8 +444,7 @@ class NetworkManager:
             })
 
     def decline_incoming_file(self, file_id, sender_ip, sender_port):
-        with self._transfer_lock:
-            self.cancelled_transfers.add(file_id)
+        self._cleanup_incoming_file(file_id, mark_cancelled=True)
         self.send_tcp_packet(sender_ip, sender_port, {
             "type": "file_cancel",
             "file_id": file_id,
@@ -553,7 +579,8 @@ class NetworkManager:
 peers = {}                  # key (ip, tcp_port) -> Connection
 peers_lock = threading.Lock()
 current = None              # Connection đang chat
-unread = {}                 # tên -> số tin chưa đọc
+unread = {}                 # (ip, tcp_port) -> danh sách tin chưa đọc
+known_peers = {}
 last_list = []              # kết quả /list gần nhất, để chọn theo số
 my_name = None
 my_port = None
@@ -610,8 +637,8 @@ def drop(conn, notify=False):
     with peers_lock:
         if peers.get(conn.key) is conn:
             del peers[conn.key]
-    if current is conn:
-        current = None
+        if current is conn:
+            current = None
     try:
         conn.sock.close()
     except OSError:
@@ -620,12 +647,39 @@ def drop(conn, notify=False):
         say(f"[*] {conn.name} đã ngắt kết nối")
 
 
+def on_heartbeat(peer):
+    key = (peer["ip"], peer["port"])
+    with peers_lock:
+        new_peer = key not in known_peers
+        known_peers[key] = peer["username"]
+    if new_peer:
+        say(f"[*] {peer['username']} ({key[0]}:{key[1]}) đã trực tuyến")
+
+
+def on_offline(ip, port, username=None):
+    with peers_lock:
+        if username is None and any(
+            (peer["ip"], peer["tcp_port"]) == (ip, port) for peer in get_online_peers()
+        ):
+            return
+        name = known_peers.pop((ip, port), None)
+    if name is not None:
+        say(f"[*] {name} ({ip}:{port}) đã ngoại tuyến")
+
+
+def active_chat():
+    with peers_lock:
+        return current
+
+
 def on_message(conn, text):
-    if conn is current:
-        say(f"[{conn.name}] {text}")
-    else:
-        unread[conn.name] = unread.get(conn.name, 0) + 1
-        say(f"[*] Tin mới từ {conn.name} ({unread[conn.name]} chưa đọc)")
+    with peers_lock:
+        if current is not None and current.key == conn.key:
+            say(f"[{conn.name}] {text}")
+        else:
+            messages = unread.setdefault(conn.key, [])
+            messages.append(text)
+            say(f"[*] Tin mới từ {conn.name} ({len(messages)} chưa đọc)")
 
 
 def receiver(conn):
@@ -795,7 +849,7 @@ def cmd_list():
     if not last_list:
         say("(chưa có ai online)")
     for i, p in enumerate(last_list, 1):
-        say(f"{i}. {p['username']} ({p['ip']}:{p['tcp_port']})")
+        say(f"{i}. {p['username']} ({p['ip']}:{p['tcp_port']})  {p['status']}")
 
 
 def cmd_chat(arg):
@@ -815,17 +869,21 @@ def cmd_chat(arg):
     except OSError as e:
         say(f"[!] Không kết nối được {p['username']}: {e}")
         return
-    current = conn
-    unread.pop(conn.name, None)
-    say(f"[*] Đã kết nối {conn.name} ({conn.key[0]}:{conn.key[1]})")
+    with peers_lock:
+        if peers.get(conn.key) is not conn:
+            say("[!] Kết nối đã đóng. Hãy thử lại.")
+            return
+        current = conn
+        say(f"[*] Đã kết nối {conn.name} ({conn.key[0]}:{conn.key[1]})")
+        for text in unread.pop(conn.key, []):
+            say(f"[{conn.name}] {text}")
 
 
 def cmd_leave():
-    global current
-    if current is None:
+    conn = active_chat()
+    if conn is None:
         say("Bạn chưa chat với ai.")
         return
-    conn = current
     try:
         send_raw(conn, b"BYE|")
     except OSError:
@@ -835,18 +893,20 @@ def cmd_leave():
 
 
 def cmd_send(arg):
-    if current is None:
+    conn = active_chat()
+    if conn is None:
         say("Hãy /chat với ai đó trước khi gửi file.")
         return
     if not arg or not os.path.isfile(arg):
         say("[!] File không tồn tại.")
         return
-    threading.Thread(target=send_file, args=(current.key, arg),
+    threading.Thread(target=send_file, args=(conn.key, arg),
                      daemon=True).start()
 
 
 def cmd_help():
     say("/list                  xem người online\n"
+        "/status <online|away>  đổi trạng thái\n"
         "/chat <tên|số>         mở chat\n"
         "/send <file>           gửi file cho người đang chat\n"
         "/leave                 đóng chat hiện tại\n"
@@ -871,14 +931,15 @@ def handle_line(line):
     if not line:
         return True
     if not line.startswith("/"):
-        if current is None:
+        conn = active_chat()
+        if conn is None:
             say("Chưa chat với ai. Dùng /chat <tên|số>")
             return True
         try:
-            send_msg(current, line)
+            send_msg(conn, line)
         except OSError as e:
             say(f"[!] Gửi thất bại: {e}")
-            drop(current, notify=True)
+            drop(conn, notify=True)
         return True
 
     parts = line.split(maxsplit=1)
@@ -887,6 +948,13 @@ def handle_line(line):
 
     if cmd == "/list":
         cmd_list()
+    elif cmd == "/status":
+        status = arg.strip().capitalize()
+        if status in ("Online", "Away"):
+            udp_update_profile(status=status)
+            say(f"[*] Trạng thái: {status}")
+        else:
+            say("Dùng: /status <online|away>")
     elif cmd == "/chat":
         cmd_chat(arg)
     elif cmd == "/leave":
@@ -903,22 +971,38 @@ def handle_line(line):
     return True
 
 
+def run_console(read_line):
+    while True:
+        try:
+            line = read_line("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            line = "/quit"
+        if not handle_line(line):
+            break
+
+
 def main():
     global my_name, my_port
     my_name = sys.argv[1] if len(sys.argv) > 1 else "User"
     my_port = int(sys.argv[2]) if len(sys.argv) > 2 else 5001
 
     start_server(my_port)
-    start_discovery(my_name, my_port)
+    start_discovery(my_name, my_port, on_heartbeat=on_heartbeat,
+                    on_bye=on_offline, on_timeout=on_offline)
     say(f"[*] Chạy với tên {my_name}. Gõ /help để xem lệnh.")
 
-    while True:
+    if sys.stdin.isatty() and sys.stdout.isatty():
         try:
-            line = input("> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            line = "/quit"
-        if not handle_line(line):
-            break
+            from prompt_toolkit import PromptSession
+            from prompt_toolkit.patch_stdout import patch_stdout
+        except ImportError:
+            say("[!] Cài prompt_toolkit để giữ dòng đang nhập khi có tin đến.")
+        else:
+            session = PromptSession()
+            with patch_stdout():
+                run_console(session.prompt)
+            return
+    run_console(input)
 
 
 if __name__ == "__main__":

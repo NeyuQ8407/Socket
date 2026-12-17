@@ -1691,7 +1691,7 @@ class Sidebar(ctk.CTkFrame):
 
             top_row = ctk.CTkFrame(txt_box, fg_color="transparent")
             top_row.pack(fill="x")
-            name_lbl = ctk.CTkLabel(top_row, text=peer_data["username"], font=("Arial", 14, "bold"),
+            name_lbl = ctk.CTkLabel(top_row, text=peer_data["username"] + " · " + peer_data["status"], font=("Arial", 14, "bold"),
                                     text_color=C_TEXT, anchor="w")
             name_lbl.pack(side="left")
             time_lbl = ctk.CTkLabel(top_row, text=last_time, font=("Arial", 11), text_color="#9A8A82", anchor="e")
@@ -1720,8 +1720,9 @@ class Sidebar(ctk.CTkFrame):
             if ch["av"] != av_key:
                 c["avatar"].configure(image=self._avatar_for(peer_data))
                 ch["av"] = av_key
-            if ch["name"] != peer_data["username"]:
-                c["name"].configure(text=peer_data["username"])
+            if ch["name"] != peer_data["username"] or ch.get("status") != peer_data["status"]:
+                ch["status"] = peer_data["status"]
+                c["name"].configure(text=peer_data["username"] + " · " + peer_data["status"])
                 ch["name"] = peer_data["username"]
             if ch["time"] != last_time:
                 c["time"].configure(text=last_time)
@@ -1764,6 +1765,7 @@ class Sidebar(ctk.CTkFrame):
     def update_peer_status(self, peer_id, status):
         if peer_id in self.peer_data_map:
             self.peer_data_map[peer_id]["status"] = status
+            self.add_or_update_peer(self.peer_data_map[peer_id])
             self.add_or_update_peer(self.peer_data_map[peer_id])
 
     def clear_selection(self):
@@ -2065,6 +2067,7 @@ class AppGUI(ctk.CTk):
     # =========================================================================
     def process_queue(self):
         handlers = {
+            "send_error": lambda task: self.toast.show(f"Không thể gửi: {task['reason']}", "warning"),
             "peer_heartbeat": self.handle_peer_heartbeat,
             "peer_offline": self.handle_peer_offline,
             "receive_msg": self.handle_incoming_message,
@@ -2126,8 +2129,10 @@ class AppGUI(ctk.CTk):
             if self.current_peer_id == peer_id:
                 self.chat_window.set_active_peer(None)
                 self.current_peer_id = None
+            peer = self.peers.pop(peer_id)
             self.sidebar.remove_peer(peer_id)
-            del self.peers[peer_id]
+            if peer["status"] != "Offline":
+                self.toast.show(f"{peer['username']} đã ngoại tuyến.", "info")
 
     def check_peer_timeouts(self):
         """>10s không có HELLO -> Offline; >13s -> xóa khỏi sidebar"""
@@ -2135,13 +2140,10 @@ class AppGUI(ctk.CTk):
         for peer_id, p in list(self.peers.items()):
             elapsed = now - p["last_seen"]
             if elapsed > 13:
-                if self.current_peer_id == peer_id:
-                    self.chat_window.set_active_peer(None)
-                    self.current_peer_id = None
-                self.sidebar.remove_peer(peer_id)
-                del self.peers[peer_id]
+                self.handle_peer_offline(p)
             elif elapsed > 10 and p["status"] != "Offline":
                 p["status"] = "Offline"
+                self.toast.show(f"{p['username']} đã ngoại tuyến.", "info")
                 self.sidebar.update_peer_status(peer_id, "Offline")
                 if self.current_peer_id == peer_id:
                     self.chat_window.update_header(p)
@@ -2426,7 +2428,7 @@ class AppGUI(ctk.CTk):
     # --- TIỆN ÍCH ---
     def find_or_create_peer_id(self, ip, port):
         peer_id = f"{ip}:{port}"
-        if peer_id not in self.peers:
+        if not port and peer_id not in self.peers:
             for pid, p in self.peers.items():
                 if p["ip"] == ip:
                     return pid

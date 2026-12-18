@@ -11,7 +11,7 @@ Dự án gồm ba file Python, phải đặt cùng một thư mục:
 | File | Vai trò |
 |---|---|
 | `udp_peer.py` | Phát hiện peer qua UDP broadcast (cổng 9999) |
-| `tcp_chat.py` | Chat và truyền file qua TCP. Chứa lớp `NetworkManager` (dùng cho GUI) và chế độ CLI độc lập |
+| `tcp_chat.py` | Chat và truyền file qua TCP. GUI và CLI dùng chung lớp `TcpPeer`. `NetworkManager` chuyển sự kiện cho GUI |
 | `lan.py` | Giao diện đồ họa (CustomTkinter) |
 
 ## 1. Yêu cầu hệ thống
@@ -179,8 +179,17 @@ Hai dòng mã băm phải giống hệt nhau. Trên Linux/macOS dùng `sha256sum
 | Gửi file báo lỗi giữa chừng | Mạng bị ngắt; máy nhận đóng chương trình | Gửi lại; file dở dang không được lưu vào `Downloads/` |
 | Có IP lạ (ví dụ `26.x.x.x`) trong danh sách | Đang dùng mạng ảo (Hamachi, Radmin VPN) | Bình thường; hai máy cùng mạng ảo vẫn thấy nhau |
 
+### Giao thức TCP dùng chung
+
+GUI và CLI có thể chat và gửi file cho nhau. UDP vẫn dùng để tìm peer.
+
+- Chat mở bằng `HI|tên|cổng|`, gửi nhiều tin `MSG|số_byte|nội_dung_UTF8` trên cùng kết nối và đóng bằng `BYE|` hoặc đóng socket.
+- GUI gửi thêm `META|số_byte|JSON` ngay trước MSG để giữ mã tin, thời gian, tên và trích dẫn. `EVENT|số_byte|JSON` mang trạng thái gõ và cảm xúc. CLI chỉ hiển thị nội dung chat.
+- Mỗi file dùng một kết nối riêng. Sau `FILE|tên_file|kích_thước|cổng|người_gửi|`, bên gửi chờ `ACCEPT|` hoặc `DECLINE|`. GUI chờ tối đa 120 giây để người dùng quyết định. CLI tự nhận vào `Downloads/`.
+- Sau khi được chấp nhận, bên gửi truyền đúng số byte nhị phân đã khai báo. Bên nhận đổi tên file `.part` và trả `DONE|`. Hủy bằng cách đóng kết nối file.
+
 ## 6. Giới hạn đã biết
 - Không giới hạn kích thước file nhận được.
 - Chỉ hoạt động trong một mạng LAN/Wi-Fi hoặc mạng ảo; không hỗ trợ kết nối qua Internet.
-- CLI và GUI dùng hai giao thức khác nhau, không tương thích.
+- Dùng cùng phiên bản trên cả hai máy vì giao thức đã thay đổi.
 - Bản CLI không tự dò cổng: cổng mặc định là 5001 và cổng được chọn phải còn trống.

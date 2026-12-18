@@ -2,10 +2,9 @@
 =============================================================================
 LAN MESSENGER P2P - PEACH CORAL REDESIGN (v3)
 =============================================================================
-- Mạng P2P: UDP Discovery + TCP Server & Client (giữ nguyên giao thức cũ,
-  tương thích với bản trước)
+- Mạng P2P: UDP Discovery + TCP Server & Client
     UDP : HELLO|Username|TCP_Port|Status|AvatarIndex
-    TCP : JSON Lines (text, typing, reaction, file_meta/accept/data/cancel)
+    TCP : HI / MSG / BYE, META / EVENT và FILE dùng chung với CLI
 - Giao diện mới theo mẫu thiết kế:
     + Header có logo (vẽ lại từ file SVG bằng Pillow) + "Chat • Connect • Share ♥"
     + Sidebar: thẻ hồ sơ, ô tìm kiếm, tab All(số lượng)/Online/Unread,
@@ -997,8 +996,12 @@ class FileTransferCard(ctk.CTkFrame):
             w.destroy()
         s = self.status.lower()
 
+        if self._is_closed():
+            return
         if "chờ" in s or "yêu cầu" in s or "nhận file" in s or "nhấn để tải" in s:
             if not self.is_mine:
+                self._icon_btn("close", lambda: self.on_decline(self.file_id) if self.on_decline else None,
+                               big=False, fg="#F6D9D0", color="#7C6A62").pack(side="left", padx=2)
                 self._icon_btn("download", lambda: self.on_accept(self.file_id) if self.on_accept else None).pack(side="left", padx=2)
             else:
                 self._icon_btn("close", lambda: self.on_cancel(self.file_id) if self.on_cancel else None,
@@ -2075,7 +2078,6 @@ class AppGUI(ctk.CTk):
             "receive_stop_typing": self.handle_peer_stop_typing,
             "receive_reaction": self.handle_incoming_reaction,
             "file_incoming_request": self.handle_file_request,
-            "file_accepted_by_peer": self.handle_file_accepted,
             "file_progress_update": self.handle_file_progress,
             "file_cancelled": self.handle_file_cancelled,
         }
@@ -2303,11 +2305,10 @@ class AppGUI(ctk.CTk):
     # --- FILE P2P ---
     def file_callbacks(self, item):
         """Tạo bộ callback cho thẻ file (dùng cả khi vẽ lại hội thoại)"""
-        ip, port = item.get("ip"), item.get("port")
         return {
-            "on_accept": lambda fid: self.accept_file_transfer(fid, item["filename"], item["filesize"], ip, port),
-            "on_decline": lambda fid: self.decline_file_transfer(fid, ip, port),
-            "on_cancel": lambda fid: self.cancel_file_transfer(fid, ip, port),
+            "on_accept": self.accept_file_transfer,
+            "on_decline": self.decline_file_transfer,
+            "on_cancel": self.cancel_file_transfer,
             "on_open_folder": self.open_downloads_folder,
         }
 
@@ -2315,6 +2316,9 @@ class AppGUI(ctk.CTk):
         for conv in self.conversations.values():
             for it in conv:
                 if it.get("type") == "file" and it.get("file_id") == file_id:
+                    # Bỏ qua tiến độ còn trong hàng đợi sau khi người dùng hủy.
+                    if it.get("status", "").startswith(("Đã hủy", "Đã từ chối")):
+                        return
                     it.update(kw)
                     return
 
@@ -2332,7 +2336,7 @@ class AppGUI(ctk.CTk):
         now_str = datetime.now().strftime("%H:%M")
 
         file_obj = {"type": "file", "file_id": file_id, "filename": filename, "filesize": filesize,
-                    "filepath": filepath, "is_mine": True, "status": "Đang gửi...",
+                    "filepath": filepath, "is_mine": True, "status": "Chờ chấp nhận...",
                     "progress": 0.0, "timestamp": now_str, "ip": peer["ip"], "port": peer["port"]}
         self.conversations[self.current_peer_id].append(file_obj)
         self.chat_window.render_file_card(file_obj, **self.file_callbacks(file_obj))
@@ -2340,13 +2344,7 @@ class AppGUI(ctk.CTk):
         peer["last_message"], peer["last_time"] = f"📁 {filename}", now_str
         self.sidebar.update_peer_preview(self.current_peer_id, f"📁 {filename}", now_str)
 
-        self.network_manager.outgoing_files[file_id] = {
-            "filepath": filepath, "target_ip": peer["ip"], "target_port": peer["port"]
-        }
-        self.network_manager.send_file_stream(
-            file_id, filepath, peer["ip"], peer["port"],
-            filename=filename, include_meta=True,
-        )
+        self.network_manager.send_file((peer["ip"], peer["port"]), filepath, file_id)
 
     def handle_file_request(self, task):
         peer_id = self.find_or_create_peer_id(task["peer_ip"], task["peer_port"])
@@ -2371,32 +2369,23 @@ class AppGUI(ctk.CTk):
                 self.sidebar.update_unread(peer_id, self.peers[peer_id]["unread"])
             self.toast.show(f"{task['sender']} đã gửi cho bạn file: {task['filename']}", "info")
 
-    def accept_file_transfer(self, file_id, filename, filesize, sender_ip, sender_port):
+    def accept_file_transfer(self, file_id):
         self.update_file_item(file_id, status="Đang tải...")
         if file_id in self.chat_window.rendered_file_cards:
             self.chat_window.rendered_file_cards[file_id].set_status("Đang tải...")
-        self.network_manager.accept_incoming_file(file_id, filename, filesize, sender_ip, sender_port)
+        self.network_manager.decide_file(file_id, True)
 
-    def decline_file_transfer(self, file_id, sender_ip, sender_port):
+    def decline_file_transfer(self, file_id):
         self.update_file_item(file_id, status="Đã từ chối.")
         if file_id in self.chat_window.rendered_file_cards:
             self.chat_window.rendered_file_cards[file_id].set_status("Đã từ chối.")
-        self.network_manager.decline_incoming_file(file_id, sender_ip, sender_port)
+        self.network_manager.decide_file(file_id, False)
 
-    def cancel_file_transfer(self, file_id, target_ip, target_port):
+    def cancel_file_transfer(self, file_id):
         self.update_file_item(file_id, status="Đã hủy.")
         if file_id in self.chat_window.rendered_file_cards:
             self.chat_window.rendered_file_cards[file_id].set_status("Đã hủy.")
-        self.network_manager.cancel_transfer(file_id, target_ip, target_port)
-
-    def handle_file_accepted(self, task):
-        file_id = task["file_id"]
-        if file_id in self.network_manager.outgoing_files:
-            info = self.network_manager.outgoing_files[file_id]
-            self.update_file_item(file_id, status="Đang gửi...")
-            if file_id in self.chat_window.rendered_file_cards:
-                self.chat_window.rendered_file_cards[file_id].set_status("Đang gửi...")
-            self.network_manager.send_file_stream(file_id, info["filepath"], info["target_ip"], info["target_port"])
+        self.network_manager.cancel_transfer(file_id)
 
     def handle_file_progress(self, task):
         file_id = task["file_id"]

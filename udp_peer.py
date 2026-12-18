@@ -1,3 +1,11 @@
+# udp_peer.py
+# Phát hiện peer qua UDP broadcast, dùng chung cho GUI (lan.py) và CLI (tcp_chat.py).
+#   HELLO|Username|TCP_Port|Status|AvatarIndex   gửi mỗi HEARTBEAT_INTERVAL giây
+#   BYE|Username|TCP_Port                        gửi khi thoát
+# Mọi thay đổi danh sách online được báo qua hàm emit(event) với event là dict:
+#   {"action": "peer_heartbeat", ip, port, username, status, avatar_index, is_new}
+#   {"action": "peer_offline",   ip, port, username}      (nhận BYE hoặc quá PEER_TIMEOUT)
+
 import socket
 import time
 import threading
@@ -24,9 +32,7 @@ _my_profile = {
     'udp_port': UDP_PORT,
 }
 _broadcast_sock = None
-_on_heartbeat_cb = None
-_on_bye_cb = None
-_on_timeout_cb = None
+_emit = None
 
 
 def get_local_ips():
@@ -50,6 +56,12 @@ def get_local_ips():
 
 def _sanitize_field(value):
     return str(value).replace('|', ' ')
+
+
+def _notify(action, ip, port, username, **extra):
+    emit = _emit
+    if emit is not None and not stop_event.is_set():
+        emit(dict(action=action, ip=ip, port=port, username=username, **extra))
 
 
 def _send_udp_packet(sock, payload_bytes, udp_port):
@@ -88,19 +100,16 @@ def update_profile(username=None, status=None, avatar_index=None):
     """Cập nhật thông tin hiển thị và quảng bá lại ngay."""
     with _profile_lock:
         if username is not None:
-            _my_profile['username'] = username
+            _my_profile['username'] = _sanitize_field(username)
         if status is not None:
-            _my_profile['status'] = status
+            _my_profile['status'] = _sanitize_field(status)
         if avatar_index is not None:
             _my_profile['avatar_index'] = avatar_index
     broadcast_now()
 
 
-def start_broadcaster(my_username, my_tcp_port):
+def start_broadcaster():
     global _broadcast_sock
-    if '|' in my_username:
-        raise ValueError("Username không được chứa ký tự '|'")
-
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     with _profile_lock:
@@ -173,26 +182,20 @@ def start_listener(my_tcp_port, udp_port=UDP_PORT):
         key = (ip, tcp_port)
         if msg_type == "HELLO":
             with peer_lock:
+                is_new = key not in online_peers
                 online_peers[key] = {
                     'username': username,
                     'status': status,
                     'avatar_index': avatar_index,
                     'last_seen': time.monotonic()
                 }
-            if _on_heartbeat_cb is not None:
-                _on_heartbeat_cb({
-                    'ip': ip,
-                    'port': tcp_port,
-                    'username': username,
-                    'status': status,
-                    'avatar_index': avatar_index,
-                    'timestamp': time.time(),
-                })
+            _notify("peer_heartbeat", ip, tcp_port, username, status=status,
+                    avatar_index=avatar_index, is_new=is_new)
         elif msg_type == "BYE":
             with peer_lock:
-                online_peers.pop(key, None)
-            if _on_bye_cb is not None:
-                _on_bye_cb(ip, tcp_port, username)
+                was_online = online_peers.pop(key, None) is not None
+            if was_online:
+                _notify("peer_offline", ip, tcp_port, username)
 
     sock.close()
 
@@ -201,13 +204,11 @@ def check_timeouts():
     while not stop_event.wait(2):              # 2 giây kiểm tra 1 lần
         now = time.monotonic()
         with peer_lock:
-            expired = [k for k, d in online_peers.items()
+            expired = [(k, online_peers.pop(k)['username'])
+                       for k, d in list(online_peers.items())
                        if now - d['last_seen'] > PEER_TIMEOUT]
-            for k in expired:
-                del online_peers[k]
-        if _on_timeout_cb is not None:
-            for key in expired:
-                _on_timeout_cb(*key)
+        for (ip, port), username in expired:
+            _notify("peer_offline", ip, port, username)
 
 
 def get_online_peers():
@@ -223,13 +224,13 @@ def get_online_peers():
         } for k, d in online_peers.items()]
 
 
-def start_discovery(my_username, my_tcp_port, status="Online", avatar_index=0,
-                    on_heartbeat=None, on_bye=None, udp_port=UDP_PORT, on_timeout=None):
-    """Hàm duy nhất mà phần còn lại của chương trình cần gọi."""
-    global _on_heartbeat_cb, _on_bye_cb, _on_timeout_cb
-    clean_username = _sanitize_field(my_username)
+def start_discovery(my_username, my_tcp_port, emit=None, status="Online", avatar_index=0,
+                    udp_port=UDP_PORT):
+    """Hàm duy nhất mà phần còn lại của chương trình cần gọi.
+    emit(event) được gọi từ luồng UDP mỗi khi có peer trực tuyến / ngoại tuyến."""
+    global _emit
     with _profile_lock:
-        _my_profile['username'] = clean_username
+        _my_profile['username'] = _sanitize_field(my_username)
         _my_profile['tcp_port'] = my_tcp_port
         _my_profile['status'] = _sanitize_field(status)
         _my_profile['avatar_index'] = avatar_index
@@ -238,13 +239,10 @@ def start_discovery(my_username, my_tcp_port, status="Online", avatar_index=0,
     with peer_lock:
         online_peers.clear()
 
-    _on_heartbeat_cb = on_heartbeat
-    _on_bye_cb = on_bye
-    _on_timeout_cb = on_timeout
-
+    _emit = emit
     stop_event.clear()
     for target, args in (
-        (start_broadcaster, (clean_username, my_tcp_port)),
+        (start_broadcaster, ()),
         (start_listener, (my_tcp_port, udp_port)),
         (check_timeouts, ()),
     ):
@@ -261,7 +259,7 @@ if __name__ == "__main__":
     name = sys.argv[1] if len(sys.argv) > 1 else "User"
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 5001
 
-    start_discovery(name, port)
+    start_discovery(name, port, emit=print)
     print(f"[{name}] đang chạy. Ctrl+C để thoát.")
     try:
         while True:

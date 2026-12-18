@@ -24,14 +24,11 @@ class SharedTCP(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.downloads = self.root / "Downloads"
-        for name, value in (("DOWNLOADS_DIR", str(self.downloads)),
-                            ("start_discovery", lambda *args, **kw: None),
-                            ("stop_discovery", lambda: None)):
-            mock = patch.object(chat, name, value)
-            mock.start()
-            self.addCleanup(mock.stop)
+        mock = patch.object(chat, "DOWNLOADS_DIR", str(self.downloads))
+        mock.start()
+        self.addCleanup(mock.stop)
         self.gui_events = queue.Queue()
-        self.gui = chat.NetworkManager("An", 0, 0, self.gui_events)
+        self.gui = chat.NetworkManager("An", self.gui_events, tcp_port=0)
         self.gui.start()
         self.addCleanup(self.gui.stop)
         self.cli_events = queue.Queue()
@@ -57,7 +54,7 @@ class SharedTCP(unittest.TestCase):
         self.assertEqual(wait_event(self.cli_events, "receive_msg")["content"], "new")
 
     def test_gui_events(self):
-        other = chat.NetworkManager("Chi", 0, 0, queue.Queue())
+        other = chat.NetworkManager("Chi", queue.Queue(), tcp_port=0)
         other.start()
         self.addCleanup(other.stop)
         reply = {"sender": "Chi", "content": "abc"}

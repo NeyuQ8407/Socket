@@ -10,8 +10,8 @@ Dự án gồm ba file Python, phải đặt cùng một thư mục:
 
 | File | Vai trò |
 |---|---|
-| `udp_peer.py` | Phát hiện peer qua UDP broadcast (cổng 9999) |
-| `tcp_chat.py` | Chat và truyền file qua TCP. GUI và CLI dùng chung lớp `TcpPeer`. `NetworkManager` chuyển sự kiện cho GUI |
+| `udp_peer.py` | Phát hiện peer qua UDP broadcast (cổng 9999): HELLO/BYE, timeout, báo sự kiện `peer_heartbeat` / `peer_offline` |
+| `tcp_chat.py` | Chat và truyền file qua TCP. GUI và CLI dùng chung lớp `TcpPeer`. `NetworkManager` chuyển sự kiện TCP cho GUI. Chứa cả CLI |
 | `lan.py` | Giao diện đồ họa (CustomTkinter) |
 
 ## 1. Yêu cầu hệ thống

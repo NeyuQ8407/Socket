@@ -1,9 +1,11 @@
 # tcp_chat.py
 # Module TCP Chat & File P2P dùng chung cho giao diện GUI (lan.py) và chế độ CLI:
-#   - GUI: import NetworkManager từ tcp_chat (kết hợp udp_peer để tìm peer qua UDP)
+#   - GUI: dùng NetworkManager (TCP); việc tìm peer do udp_peer.py đảm nhận
 #   - CLI: python tcp_chat.py <tên> <tcp_port>   (ví dụ: python tcp_chat.py Tai 9107)
+# Mọi sự kiện TCP được báo qua hàm emit(event) với event là dict có khóa "action".
 
 import queue
+import random
 from datetime import datetime
 import json
 import os
@@ -14,8 +16,8 @@ import threading
 import time
 import uuid
 
+# Chỉ phần CLI bên dưới dùng UDP để tìm peer.
 from udp_peer import (
-    broadcast_now,
     get_online_peers,
     start_discovery,
     stop_discovery,
@@ -406,48 +408,17 @@ class TcpPeer:
 
 
 class NetworkManager(TcpPeer):
-    """Nối các sự kiện TCP và UDP với hàng đợi của GUI."""
+    """TcpPeer cho GUI: đẩy sự kiện vào hàng đợi GUI và gửi gói đúng thứ tự."""
 
-    def __init__(self, username, tcp_port, avatar_index, gui_queue):
+    def __init__(self, username, gui_queue, tcp_port=None):
+        if tcp_port is None:
+            tcp_port = random.randint(10000, 20000)
         super().__init__(username, tcp_port, gui_queue.put, fallback=True)
-        self.avatar_index = avatar_index
-        self.status = "Online"
-        self.gui_queue = gui_queue
         self.outbox = queue.Queue()
 
     def start(self):
-        start_discovery(
-            self.username,
-            self.tcp_port,
-            status=self.status,
-            avatar_index=self.avatar_index,
-            on_heartbeat=self._on_udp_heartbeat,
-            on_bye=self._on_udp_bye,
-        )
         self.start_server()
         threading.Thread(target=self.send_loop, daemon=True).start()
-
-    def _on_udp_heartbeat(self, peer_info):
-        if self.running:
-            self.gui_queue.put({"action": "peer_heartbeat", **peer_info})
-
-    def _on_udp_bye(self, ip, port, username):
-        if self.running:
-            self.gui_queue.put({
-                "action": "peer_offline",
-                "ip": ip,
-                "port": port,
-                "username": username,
-            })
-
-    def update_profile(self, new_username, new_status, new_avatar_index):
-        self.username = new_username
-        self.status = new_status
-        self.avatar_index = new_avatar_index
-        udp_update_profile(username=new_username, status=new_status, avatar_index=new_avatar_index)
-
-    def broadcast_now(self):
-        broadcast_now()
 
     def send_tcp_packet(self, target_ip, target_port, packet_dict):
         self.outbox.put(((target_ip, target_port), packet_dict))
@@ -461,9 +432,7 @@ class NetworkManager(TcpPeer):
             (ip, port), packet = item
             conn = None
             try:
-                name = next((p["username"] for p in get_online_peers()
-                             if (p["ip"], p["tcp_port"]) == (ip, port)), ip)
-                conn = self.open_chat(dict(ip=ip, tcp_port=port, username=name))
+                conn = self.open_chat(dict(ip=ip, tcp_port=port, username=f"{ip}:{port}"))
                 if packet["type"] == "text":
                     meta = dict(packet, sender=self.username)
                     content = meta.pop("content")
@@ -479,7 +448,6 @@ class NetworkManager(TcpPeer):
     def stop(self):
         self.outbox.put(None)
         super().stop()
-        stop_discovery()
 
 
 # ---------- Giao diện dòng lệnh ----------
@@ -487,7 +455,6 @@ tcp = None
 peers_lock = threading.Lock()
 current = None  # (ip, port) của cuộc trò chuyện đang chọn
 unread = {}
-known_peers = {}
 last_list = []
 print_lock = threading.Lock()
 
@@ -525,26 +492,10 @@ def console_event(event):
             say(f"    {event['filename']}: {event['status']}")
     elif action == "file_cancelled":
         say(f"[!] Hủy truyền file: {event['reason']}")
-
-
-def on_heartbeat(peer):
-    key = (peer["ip"], peer["port"])
-    with peers_lock:
-        new_peer = key not in known_peers
-        known_peers[key] = peer["username"]
-    if new_peer:
-        say(f"[*] {peer['username']} ({key[0]}:{key[1]}) đã trực tuyến")
-
-
-def on_offline(ip, port, username=None):
-    with peers_lock:
-        if username is None and any(
-            (peer["ip"], peer["tcp_port"]) == (ip, port) for peer in get_online_peers()
-        ):
-            return
-        name = known_peers.pop((ip, port), None)
-    if name is not None:
-        say(f"[*] {name} ({ip}:{port}) đã ngoại tuyến")
+    elif action == "peer_heartbeat" and event["is_new"]:
+        say(f"[*] {event['username']} ({event['ip']}:{event['port']}) đã trực tuyến")
+    elif action == "peer_offline":
+        say(f"[*] {event['username']} ({event['ip']}:{event['port']}) đã ngoại tuyến")
 
 
 def active_chat():
@@ -702,8 +653,7 @@ def main():
     tcp = TcpPeer(my_name, my_port, console_event, auto_accept=True)
     tcp.start_server()
     say(f"[*] Đang nghe TCP trên port {tcp.tcp_port}")
-    start_discovery(my_name, tcp.tcp_port, on_heartbeat=on_heartbeat,
-                    on_bye=on_offline, on_timeout=on_offline)
+    start_discovery(my_name, tcp.tcp_port, emit=console_event)
     say(f"[*] Chạy với tên {my_name}. Gõ /help để xem lệnh.")
 
     if sys.stdin.isatty() and sys.stdout.isatty():

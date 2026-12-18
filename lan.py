@@ -2,9 +2,9 @@
 =============================================================================
 LAN MESSENGER P2P - PEACH CORAL REDESIGN (v3)
 =============================================================================
-- Mạng P2P: UDP Discovery + TCP Server & Client
-    UDP : HELLO|Username|TCP_Port|Status|AvatarIndex
-    TCP : HI / MSG / BYE, META / EVENT và FILE dùng chung với CLI
+- File này chỉ chứa giao diện. Phần mạng nằm ở:
+    udp_peer.py : tìm peer qua UDP (HELLO / BYE, timeout)
+    tcp_chat.py : chat và truyền file qua TCP (NetworkManager)
 - Giao diện mới theo mẫu thiết kế:
     + Header có logo (vẽ lại từ file SVG bằng Pillow) + "Chat • Connect • Share ♥"
     + Sidebar: thẻ hồ sơ, ô tìm kiếm, tab All(số lượng)/Online/Unread,
@@ -23,7 +23,6 @@ import os
 import sys
 import queue
 import time
-import random
 import uuid
 import math
 import tempfile
@@ -35,6 +34,7 @@ import tkinter.messagebox as mb
 from PIL import Image, ImageDraw, ImageFont
 import customtkinter as ctk
 
+import udp_peer
 from tcp_chat import DOWNLOADS_DIR, NetworkManager, format_size
 
 # =============================================================================
@@ -540,11 +540,6 @@ def get_app_icon(name, size=20, color=None):
     ctk_img = ctk.CTkImage(light_image=res_img, dark_image=res_img, size=(size, size))
     _ICON_CACHE[key] = ctk_img
     return ctk_img
-
-
-# =============================================================================
-# 4. NETWORK MANAGER (đã tách sang tcp_chat.py & udp_peer.py)
-# =============================================================================
 
 
 # =============================================================================
@@ -1991,7 +1986,6 @@ class AppGUI(ctk.CTk):
 
         self.my_username = ""
         self.my_avatar_index = 0
-        self.my_tcp_port = random.randint(10000, 20000)
         self.my_status = "Online"
         self.my_msg_color = C_CORAL
 
@@ -2016,9 +2010,11 @@ class AppGUI(ctk.CTk):
         self.my_avatar_index = avatar_index
         self.deiconify()
 
-        self.network_manager = NetworkManager(self.my_username, self.my_tcp_port,
-                                              self.my_avatar_index, self.gui_queue)
+        self.network_manager = NetworkManager(self.my_username, self.gui_queue)
         self.network_manager.start()
+        udp_peer.start_discovery(self.my_username, self.network_manager.tcp_port,
+                                 emit=self.gui_queue.put, status=self.my_status,
+                                 avatar_index=self.my_avatar_index)
 
         self.grid_columnconfigure(0, weight=0, minsize=340)
         self.grid_columnconfigure(1, weight=1)
@@ -2059,12 +2055,8 @@ class AppGUI(ctk.CTk):
         self.chat_window.grid(row=1, column=1, sticky="nsew", padx=(10, 20), pady=(0, 20))
 
         self.process_queue()
-        self.check_peer_timeouts()
         self.toast.show(f"Chào mừng {self.my_username} tham gia mạng LAN!", "success")
 
-    # =========================================================================
-    # XỬ LÝ HÀNG ĐỢI (thread-safe)
-    # =========================================================================
     # =========================================================================
     # XỬ LÝ HÀNG ĐỢI (thread-safe)
     # =========================================================================
@@ -2101,13 +2093,11 @@ class AppGUI(ctk.CTk):
     # --- PEER ---
     def handle_peer_heartbeat(self, task):
         peer_id = f"{task['ip']}:{task['port']}"
-        now = time.time()
-
         if peer_id not in self.peers:
             self.peers[peer_id] = {
                 "peer_id": peer_id, "ip": task["ip"], "port": task["port"],
                 "username": task["username"], "status": task["status"],
-                "avatar_index": task["avatar_index"], "last_seen": now, "unread": 0,
+                "avatar_index": task["avatar_index"], "unread": 0,
                 "last_message": "Nhấp để bắt đầu trò chuyện", "last_time": "", "hidden": False
             }
             self.conversations.setdefault(peer_id, [])
@@ -2117,7 +2107,6 @@ class AppGUI(ctk.CTk):
             p = self.peers[peer_id]
             changed = (p["status"] != task["status"] or p["username"] != task["username"]
                        or p["avatar_index"] != task["avatar_index"])
-            p["last_seen"] = now
             p["username"] = task["username"]
             p["avatar_index"] = task["avatar_index"]
             p["status"] = task["status"]
@@ -2126,6 +2115,7 @@ class AppGUI(ctk.CTk):
                 self.chat_window.update_header(p)
 
     def handle_peer_offline(self, task):
+        """udp_peer báo ngoại tuyến (nhận BYE hoặc quá thời gian không có HELLO)."""
         peer_id = f"{task['ip']}:{task['port']}"
         if peer_id in self.peers:
             if self.current_peer_id == peer_id:
@@ -2133,23 +2123,7 @@ class AppGUI(ctk.CTk):
                 self.current_peer_id = None
             peer = self.peers.pop(peer_id)
             self.sidebar.remove_peer(peer_id)
-            if peer["status"] != "Offline":
-                self.toast.show(f"{peer['username']} đã ngoại tuyến.", "info")
-
-    def check_peer_timeouts(self):
-        """>10s không có HELLO -> Offline; >13s -> xóa khỏi sidebar"""
-        now = time.time()
-        for peer_id, p in list(self.peers.items()):
-            elapsed = now - p["last_seen"]
-            if elapsed > 13:
-                self.handle_peer_offline(p)
-            elif elapsed > 10 and p["status"] != "Offline":
-                p["status"] = "Offline"
-                self.toast.show(f"{p['username']} đã ngoại tuyến.", "info")
-                self.sidebar.update_peer_status(peer_id, "Offline")
-                if self.current_peer_id == peer_id:
-                    self.chat_window.update_header(p)
-        self.after(3000, self.check_peer_timeouts)
+            self.toast.show(f"{peer['username']} đã ngoại tuyến.", "info")
 
     def select_peer(self, peer_id):
         if self.typing_stop_timer and self.current_peer_id and self.current_peer_id != peer_id:
@@ -2431,7 +2405,8 @@ class AppGUI(ctk.CTk):
         self.my_avatar_index = new_avatar_index
         self.my_status = new_status
         self.sidebar.update_my_profile_display(new_name, new_status, new_avatar_index)
-        self.network_manager.update_profile(new_name, new_status, new_avatar_index)
+        self.network_manager.username = new_name
+        udp_peer.update_profile(username=new_name, status=new_status, avatar_index=new_avatar_index)
         self.toast.show("Đã lưu thông tin hồ sơ thành công! ✅", "success")
 
     def on_theme_changed(self, new_color):
@@ -2463,6 +2438,7 @@ class AppGUI(ctk.CTk):
     def on_closing(self):
         if self.network_manager:
             self.network_manager.stop()
+            udp_peer.stop_discovery()
         self.destroy()
 
 

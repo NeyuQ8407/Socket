@@ -1,195 +1,187 @@
 # LAN Chat & File Sharing
 
-Ứng dụng chat và chia sẻ tệp tin ngang hàng (peer-to-peer) trong mạng LAN/Wi-Fi.
-Các máy tự phát hiện nhau qua UDP broadcast, sau đó chat và gửi file trực tiếp qua TCP.
-Không cần máy chủ trung tâm.
+Ứng dụng chat và gửi file ngang hàng (P2P) trong mạng LAN. Mỗi máy vừa lắng nghe kết nối TCP vừa có thể chủ động kết nối đến máy khác. Các máy tìm nhau bằng UDP broadcast, không cần máy chủ trung tâm.
 
-Báo cáo và minh chứng: [Báo cáo đồ án](Socket.pdf) · [Phân tích gói tin Wireshark](UDP_Handshaking.pdf).
+**GUI và CLI dùng chung giao thức TCP.** Bạn có thể chat và gửi file giữa hai cửa sổ GUI, hai terminal CLI hoặc một GUI và một CLI. Nên dùng cùng phiên bản mã nguồn trên cả hai máy.
 
-Dự án gồm ba file Python, phải đặt cùng một thư mục:
+[Báo cáo đồ án](Socket.pdf) · [Phân tích gói tin Wireshark](UDP_Handshaking.pdf)
 
-| File | Vai trò |
-|---|---|
-| `udp_peer.py` | Phát hiện peer qua UDP broadcast (cổng 9999): HELLO/BYE, timeout, báo sự kiện `peer_heartbeat` / `peer_offline` |
-| `tcp_chat.py` | Chat và truyền file qua TCP. GUI và CLI dùng chung lớp `TcpPeer`. `NetworkManager` chuyển sự kiện TCP cho GUI. Chứa cả CLI |
-| `lan.py` | Giao diện đồ họa (CustomTkinter) |
+## 1. Cài đặt
 
-## 1. Yêu cầu hệ thống
-
-- Python 3.9 trở lên
-- Hệ điều hành: Windows, Linux hoặc macOS
-- Các máy phải nằm trong cùng một mạng LAN hoặc Wi-Fi (hoặc cùng mạng ảo như Hamachi/Radmin VPN)
-- CLI dùng `prompt_toolkit` để giữ dòng đang nhập. GUI dùng CustomTkinter và Pillow (xem mục 2).
-
-## 2. Cài đặt
-
-Tải hoặc clone mã nguồn, rồi mở terminal tại thư mục chứa các file `.py`:
+Dùng Python 3.9 trở lên. Mở terminal tại thư mục dự án. Nếu chưa có mã nguồn, chạy các lệnh sau.
 
 ```bash
 git clone https://github.com/NeyuQ8407/Socket.git
 cd Socket
 ```
 
-Cài thư viện để CLI giữ dòng đang gõ khi tin nhắn đến. Nếu thiếu thư viện này, CLI dùng chế độ nhập cơ bản.
+**CLI** chạy được với thư viện chuẩn của Python. Có thể cài thêm `prompt_toolkit` để giữ dòng đang gõ khi có tin nhắn đến trong terminal tương tác.
 
-~~~bash
+```bash
 python -m pip install prompt_toolkit
-~~~
-
-Chạy GUI: cài thư viện giao diện.
-
-```bash
-pip install customtkinter pillow
 ```
 
-Trên Linux, nếu gặp lỗi thiếu Tk, cài gói hệ thống tương ứng, ví dụ `sudo apt install python3-tk`.
-
-GUI tự vẽ logo và dùng avatar mặc định khi không có ảnh avatar riêng.
-
-### Tường lửa
-
-Lần đầu chạy trên Windows, hộp thoại Windows Security sẽ hỏi quyền cho Python. Chọn **Allow access** cho cả mạng Private và Public. Nếu không cho phép, gói broadcast UDP từ máy khác sẽ bị chặn và danh sách peer sẽ trống.
-
-## 3. Chạy ứng dụng
-
-Có hai chế độ. Chúng **không tương thích với nhau**: một instance CLI không thể chat với một instance GUI, dù cả hai đều thấy nhau trong danh sách. Hai bên phải cùng chế độ.
-
-### Chế độ CLI (dòng lệnh)
+**GUI** cần Tkinter, CustomTkinter và Pillow.
 
 ```bash
-python tcp_chat.py <tên> <cổng_tcp>
+python -m pip install customtkinter pillow
 ```
 
-Ví dụ:
+Trên Ubuntu hoặc Debian, nếu thiếu Tkinter, chạy `sudo apt install python3-tk`. Nếu hệ thống dùng lệnh `python3`, thay `python` bằng `python3` trong các ví dụ.
 
-```bash
-python tcp_chat.py Alice 5001
-python tcp_chat.py Bob 5002
-```
+Hai máy cần liên lạc trực tiếp qua TCP và nhận được UDP broadcast của nhau. Trên Windows, nếu tường lửa hỏi quyền cho Python, chỉ cho phép trên mạng riêng mà bạn tin cậy. Dùng mạng ảo hoặc cùng Wi-Fi chưa chắc đã đủ nếu mạng chặn broadcast hoặc cách ly các thiết bị.
 
-Mỗi instance cần một cổng TCP khác nhau. Nếu cổng đã bị chiếm, chương trình sẽ báo lỗi và bạn phải chọn cổng khác.
+## 2. Chạy thử GUI với CLI
 
-Các lệnh trong CLI:
+Mở hai terminal trên cùng máy hoặc chạy mỗi lệnh trên một máy trong cùng mạng LAN.
 
-| Lệnh | Tác dụng |
-|---|---|
-| `/list` | Xem số thứ tự, tên, IP, cổng TCP và trạng thái |
-| `/status online` hoặc `/status away` | Đổi trạng thái và phát HELLO ngay |
-| `/chat <tên hoặc số>` | Mở chat với một người |
-| `<nội dung>` | Gửi tin nhắn cho người đang chat |
-| `/send <đường_dẫn_file>` | Gửi file cho người đang chat |
-| `/leave` | Đóng cuộc chat hiện tại |
-| `/help` | Xem danh sách lệnh |
-| `/quit` | Thoát chương trình |
-
-Tệp nhận được lưu trong thư mục `Downloads/` nằm cạnh `tcp_chat.py`.
-
-### Chế độ GUI
+**Máy A hoặc terminal 1** chạy GUI.
 
 ```bash
 python lan.py
 ```
 
-Nhập tên hiển thị và chọn avatar ở màn hình đăng nhập. Cổng TCP được chọn ngẫu nhiên trong khoảng 10000–20000, nên có thể chạy nhiều instance trên cùng một máy.
+Nhập tên `Alice` và chọn avatar. GUI thử chọn ngẫu nhiên một cổng TCP từ 10000 đến 20000. Nếu không thể dùng cổng đó, GUI để hệ điều hành cấp một cổng trống.
 
-Các thao tác chính:
-
-- Chọn một người trong sidebar để mở cuộc trò chuyện
-- Gõ tin nhắn và gửi; bên kia thấy trạng thái "đang gõ"
-- Nút đính kèm để gửi file; bên nhận bấm để chấp nhận hoặc từ chối
-- Thanh tiến độ hiển thị khi đang truyền; có thể hủy giữa chừng
-- Hồ sơ (tên, trạng thái, avatar) có thể đổi bất cứ lúc nào, các máy khác cập nhật ngay
-
-Tệp nhận được lưu trong thư mục `Downloads/` cạnh `tcp_chat.py`. Tệp đang nhận dở được lưu tạm trong thư mục tạm của hệ điều hành (`lan_messenger_staging`) và tự dọn khi hủy.
-
-## 4. Kiểm thử
-
-### 4.1 Kiểm thử trên một máy
-
-Mở hai terminal ở thư mục dự án:
+**Máy B hoặc terminal 2** chạy CLI.
 
 ```bash
-# Terminal 1
-python tcp_chat.py Alice 5001
-
-# Terminal 2
 python tcp_chat.py Bob 5002
 ```
 
-Trên Bob, gõ `/list`. Sau khoảng 3 giây phải thấy Alice trong danh sách. Tiếp theo:
+1. Chờ một chu kỳ phát hiện peer, khoảng 3 giây. Trên CLI, gõ `/list` để tìm Alice. Nếu danh sách còn trống, gõ lại `/list` sau vài giây.
+2. Trên CLI, gõ `/chat Alice`, sau đó nhập một tin nhắn. Trên GUI, chọn Bob ở thanh bên và trả lời.
+3. Trên CLI, gõ `/send README.md`. Trên GUI, bấm nút tải xuống để nhận hoặc nút **×** để từ chối. Thử gửi ngược lại bằng nút đính kèm trên GUI. **CLI tự động nhận file** vào `Downloads/` cạnh `tcp_chat.py`.
+4. Gõ `/leave` để đóng kết nối chat hiện tại. Bob vẫn có mặt trong danh sách online. Gõ `/quit` để thoát ứng dụng và gửi UDP `BYE`.
 
-1. Alice gõ `/status away`. Bob kiểm tra trạng thái Away trong danh sách rồi mở chat. Bob gõ `/chat Alice`, rồi gõ một tin nhắn. Alice nhận thông báo tin chưa đọc nếu chưa chọn Bob.
-2. Alice gõ `/chat Bob` để xem lại tin chưa đọc và trả lời. Thử gửi khi bên kia đang gõ để kiểm tra bản nháp.
-3. Bob gõ `/send <một file nhỏ>`. Alice phải thấy thông báo nhận file và file xuất hiện trong `Downloads/`.
-4. Bob gõ `/leave`, rồi `/quit`. Alice phải thấy Bob biến mất khỏi `/list` gần như ngay lập tức (nhờ gói BYE).
+### Các lệnh CLI
 
-Ghi chú: nếu hai instance chạy trên cùng một máy, chúng vẫn thấy nhau vì khác cổng TCP. Chương trình lọc gói dội ngược của chính mình dựa trên cặp IP và cổng nên không cần cấu hình thêm.
+Cú pháp khởi động là `python tcp_chat.py [tên] [cổng_tcp]`. Tên mặc định là `User`, cổng mặc định là `5001`. Khi chạy nhiều phiên trên cùng máy, chọn các cổng TCP khác nhau. Hai máy khác nhau có thể dùng cùng số cổng.
 
-### 4.2 Kiểm thử trên hai máy (LAN hoặc Wi-Fi)
+| Lệnh | Tác dụng |
+|---|---|
+| `/list` | Cập nhật danh sách, hiển thị số thứ tự, tên, IP, cổng TCP và trạng thái |
+| `/chat Alice` hoặc `/chat 1` | Chọn peer theo tên hoặc số trong lần `/list` gần nhất và hiện tin chưa đọc |
+| `/status away` hoặc `/status online` | Đổi trạng thái và phát `HELLO` ngay |
+| Văn bản không bắt đầu bằng `/` | Gửi tin cho peer đang chọn |
+| `/send README.md` | Gửi file cho peer đang chọn. Dùng đường dẫn tương đối hoặc tuyệt đối, không bọc trong dấu nháy |
+| `/leave` | Đóng kết nối chat hiện tại |
+| `/help` | Xem các lệnh |
+| `/quit` | Dừng TCP và UDP rồi thoát |
 
-1. Đảm bảo hai máy cùng mạng. Trên Wi-Fi công cộng hoặc một số Wi-Fi trường học, tính năng cách ly client có thể chặn hai máy thấy nhau. Khi đó hãy dùng điểm phát Wi-Fi từ điện thoại.
-2. Máy A chạy `python tcp_chat.py Alice 5001`, máy B chạy `python tcp_chat.py Bob 5002`.
-3. Kiểm tra `/list` như mục 4.1.
-4. Nếu `/list` trống, xem mục 5 (Xử lý sự cố).
+### Khác biệt giữa hai giao diện
 
-### 4.3 Kiểm thử GUI
+| Chức năng | GUI | CLI |
+|---|---|---|
+| Tin nhắn và file | Gửi và nhận | Gửi và nhận |
+| Tin chưa đọc | Hiển thị trên thanh bên | Thông báo số tin và hiện nội dung khi mở chat |
+| Trích dẫn, cảm xúc, báo đang gõ | Hỗ trợ khi hai bên dùng GUI | Chỉ hiện nội dung tin nhắn |
+| Nhận file | Chấp nhận hoặc từ chối trong 120 giây | Tự động chấp nhận |
+| Tiến độ truyền file | Thanh tiến độ và nút hủy | In tiến độ ra terminal |
+| Hồ sơ | Đổi tên, trạng thái và avatar | Đổi trạng thái bằng `/status` |
 
-Chạy `python lan.py` trên hai instance (hai terminal hoặc hai máy). Đăng nhập với hai tên khác nhau và kiểm tra:
+## 3. Tổ chức mã nguồn
 
-- Hai bên thấy nhau trong sidebar và nhận được thông báo khi có người mới.
-- Gửi tin hai chiều; tin đến khi người nhận đang ở cuộc chat khác được đánh dấu chưa đọc.
-- Gửi file, chấp nhận ở phía nhận, theo dõi thanh tiến độ.
-- Hủy giữa chừng: không còn file `.part` trong thư mục tạm.
-- Từ chối: file không được lưu.
-- Đóng một instance: instance còn lại thấy nó offline sau khoảng 10 giây, hoặc biến mất ngay nếu thoát bình thường.
+Đặt ba module ứng dụng trong cùng thư mục.
 
-### 4.4 Kiểm tra toàn vẹn file
+| File | Vai trò |
+|---|---|
+| [lan.py](lan.py) | Giao diện CustomTkinter. Khởi động TCP trước rồi dùng cổng thực tế để khởi động UDP. Nhận sự kiện từ cả hai qua `gui_queue` |
+| [tcp_chat.py](tcp_chat.py) | Lớp `TcpPeer` xử lý TCP chung. `NetworkManager` kế thừa `TcpPeer` và dùng hàng đợi gửi cho GUI. CLI dùng `TcpPeer` trực tiếp |
+| [udp_peer.py](udp_peer.py) | Phát và nhận thông báo UDP, quản lý danh sách online và kiểm tra timeout cho cả GUI và CLI |
+| [test_tcp_chat.py](test_tcp_chat.py) | Kiểm thử TCP trên địa chỉ loopback, dùng thư mục tải xuống tạm riêng cho bài kiểm thử |
+| [avt.jpg](avt.jpg) | Ảnh để GUI cắt thành bốn avatar. Nếu thiếu ảnh, GUI dùng avatar mặc định |
 
-Tạo file 10 MB để thử (Windows):
+### UDP phát hiện peer
+
+UDP dùng cổng `9999`. Mỗi peer được nhận diện bằng cặp **IP nguồn và cổng TCP được quảng bá**. Nhờ đó nhiều phiên trên cùng máy có thể phân biệt nhau.
+
+- Mỗi 3 giây, ứng dụng phát `HELLO|tên|cổng_TCP|trạng_thái|avatar_index`. Khi đổi hồ sơ, ứng dụng phát lại ngay.
+- Khi nhận `HELLO`, module UDP cập nhật thời điểm `last_seen` và phát sự kiện `peer_heartbeat`. Cờ `is_new` cho biết peer vừa xuất hiện trong danh sách.
+- Khi thoát bình thường, ứng dụng gửi `BYE|tên|cổng_TCP`. Bên nhận xóa peer đang online và phát `peer_offline`.
+- Cứ 2 giây, `check_timeouts()` kiểm tra danh sách. Nếu quá 10 giây chưa nhận `HELLO`, module UDP xóa peer và phát cùng sự kiện `peer_offline`. Vì vậy khi mất mạng, peer thường biến mất sau khoảng 10–12 giây tính từ `HELLO` cuối.
+
+GUI nhận sự kiện qua `gui_queue.put`, CLI nhận qua `console_event`. Chỉ module UDP theo dõi thời gian hết hạn của peer.
+
+### TCP chat
+
+Kết nối chat được mở bằng `HI|tên|cổng_TCP|` và được tái sử dụng cho nhiều tin nhắn. TCP `BYE|` đóng cuộc chat, còn UDP `BYE` thông báo rời mạng.
+
+| Khung dữ liệu | Nội dung |
+|---|---|
+| `MSG` | Văn bản UTF-8, ví dụ `MSG\|5\|Hello` |
+| `META` | JSON mà GUI gửi ngay trước `MSG` để mang tên người gửi, mã tin, thời gian và trích dẫn |
+| `EVENT` | JSON cho các sự kiện `typing`, `stop_typing` và `reaction` |
+
+Ba loại trên dùng cấu trúc `loại|số_byte|dữ_liệu`. Độ dài tính theo byte, tối đa 16 MiB cho phần dữ liệu mỗi khung. `recv_field()` đọc từng trường tiêu đề đến dấu `|`, còn `recv_exact()` đọc đủ số byte đã khai báo kể cả khi TCP chia một tin thành nhiều lần nhận.
+
+### TCP truyền file
+
+Mỗi file dùng một kết nối TCP riêng, nên hai bên vẫn có thể chat trong lúc truyền.
+
+1. Bên gửi gửi tiêu đề `FILE|tên_file|kích_thước_byte|cổng_TCP|người_gửi|` rồi chờ phản hồi. GUI có tối đa 120 giây để quyết định. Bên gửi đặt thời gian chờ phản hồi là 125 giây.
+2. Nếu bên nhận trả `DECLINE|`, việc truyền dừng lại. Sau `ACCEPT|`, bên gửi truyền dữ liệu nhị phân trực tiếp, mỗi lần đọc tối đa 64 KiB.
+3. Bên nhận ghi vào `Downloads/tên_file.part`. Nếu tên đã tồn tại hoặc đang được nhận, ứng dụng chọn tên có hậu tố như `_1`, `_2`.
+4. Khi nhận đủ số byte, bên nhận đổi tên file tạm thành tên cuối và trả `DONE|`. Bên gửi chỉ báo hoàn tất sau khi nhận xác nhận này.
+5. Khi hủy hoặc mất kết nối trong lúc truyền, bên nhận cố gắng xóa file dở dang. Kết nối chat hoạt động độc lập với kết nối file.
+
+## 4. Kiểm thử
+
+### Kiểm thử TCP tự động
 
 ```bash
-fsutil file createnew test.bin 10485760
+python -m unittest -v test_tcp_chat
 ```
 
-Gửi file này sang instance khác, rồi so sánh mã băm SHA-256 của hai bản:
+Sáu bài kiểm thử bao gồm chat hai chiều và kết nối lại, sự kiện GUI, truyền file 10 MiB và file rỗng, trùng tên, từ chối, hủy và ngắt kết nối giữa chừng. Bộ kiểm thử dùng socket TCP thật trên `127.0.0.1`. Việc phát hiện peer qua UDP và thao tác trên cửa sổ GUI cần kiểm tra riêng.
 
-```bash
+### Kiểm tra thủ công
+
+| Tình huống | Cách kiểm tra | Kết quả mong đợi |
+|---|---|---|
+| GUI và CLI | Làm theo mục 2 | Hai bên chat và gửi file được theo cả hai chiều |
+| Hai CLI | Chạy `python tcp_chat.py Alice 5001` và `python tcp_chat.py Bob 5002`. Alice gõ `/status away`, Bob gõ lại `/list` | Trạng thái của Alice là `Away` |
+| Hai GUI | Mở hai phiên `python lan.py`, thử gõ, trả lời tin và thả cảm xúc | Bên kia thấy các sự kiện tương ứng |
+| Từ chối và hủy | Gửi file đến GUI, từ chối lần đầu. Gửi lại file lớn, chấp nhận rồi hủy khi đang tải | Không có file hoàn chỉnh mới, file `.part` được dọn khi xử lý hủy |
+| Thoát và mất mạng | Thử `/quit`, sau đó chạy lại và ngắt mạng máy gửi | Peer biến mất khi nhận UDP `BYE` hoặc sau khi hết thời gian chờ `HELLO` |
+
+### Kiểm tra toàn vẹn file
+
+Trên Windows, tạo file thử 10 MiB ở máy gửi rồi gửi qua ứng dụng.
+
+```powershell
+fsutil file createnew test.bin 10485760
 certutil -hashfile test.bin SHA256
+```
+
+Trên máy nhận, chạy lệnh sau từ thư mục dự án. Thay tên nếu ứng dụng đã thêm hậu tố.
+
+```powershell
 certutil -hashfile Downloads\test.bin SHA256
 ```
 
-Hai dòng mã băm phải giống hệt nhau. Trên Linux/macOS dùng `sha256sum` thay thế.
+So sánh hai mã SHA-256. Trên Linux có thể dùng `sha256sum`, trên macOS dùng `shasum -a 256`.
 
-### 4.5 Bắt gói tin bằng Wireshark (tùy chọn)
+### Quan sát bằng Wireshark
 
-- Bộ lọc `udp.port == 9999` để xem HELLO định kỳ mỗi 3 giây và BYE khi thoát.
-- Bộ lọc `tcp.port == <cổng>` để xem bắt tay TCP ba bước và dữ liệu.
-- Với test trên một máy, chọn **Npcap Loopback Adapter** (cần cài Npcap với tùy chọn hỗ trợ loopback).
-- Với test trên hai máy, chọn đúng card mạng đang có IP trong dải LAN (`ipconfig` để kiểm tra).
+- Dùng `udp.port == 9999` để xem `HELLO` và `BYE`.
+- Dùng `tcp.port == 5002` nếu kết nối được mở đến Bob ở cổng 5002. Thay bằng cổng lắng nghe của bên nhận kết nối khi đổi chiều.
+- Chọn card mạng LAN hoặc Wi-Fi đang sử dụng. Khi kiểm tra kết nối qua `127.0.0.1`, chọn giao diện loopback.
 
 ## 5. Xử lý sự cố
 
-| Triệu chứng | Nguyên nhân thường gặp | Cách khắc phục |
-|---|---|---|
-| `/list` không thấy ai | Tường lửa chặn UDP 9999; máy khác không cùng mạng; Wi-Fi cách ly client | Cho phép Python trong tường lửa; kiểm tra cùng subnet bằng `ipconfig`; đổi sang mạng khác |
-| `Address already in use` khi khởi động CLI | Cổng TCP đã bị chương trình khác dùng | Chọn cổng khác trong tham số thứ hai |
-| `ModuleNotFoundError: udp_peer` | Thiếu `udp_peer.py` hoặc chạy sai thư mục | Đặt đủ các file cùng một thư mục, chạy lệnh từ thư mục đó |
-| `ModuleNotFoundError: customtkinter` | Chưa cài thư viện GUI | `pip install customtkinter pillow` |
-| Chat CLI không nhận được tin từ GUI | Hai chế độ không tương thích | Dùng cùng một chế độ cho cả hai bên |
-| Gửi file báo lỗi giữa chừng | Mạng bị ngắt; máy nhận đóng chương trình | Gửi lại; file dở dang không được lưu vào `Downloads/` |
-| Có IP lạ (ví dụ `26.x.x.x`) trong danh sách | Đang dùng mạng ảo (Hamachi, Radmin VPN) | Bình thường; hai máy cùng mạng ảo vẫn thấy nhau |
+| Triệu chứng | Cách kiểm tra |
+|---|---|
+| `/list` trống hoặc GUI không thấy peer | Chờ vài giây, kiểm tra UDP 9999, mạng con, tường lửa và chế độ cách ly thiết bị trên Wi-Fi |
+| Thấy peer nhưng không chat hoặc gửi file được | Kiểm tra cổng TCP được quảng bá, quyền nhận kết nối của Python trên máy đích và phiên bản mã nguồn hai bên |
+| CLI báo cổng đã được dùng | Chọn cổng khác, ví dụ `python tcp_chat.py Alice 5010` |
+| CLI báo không tìm thấy người dùng | Gõ lại `/list`, sau đó dùng số thứ tự mới nhất với `/chat` |
+| CLI báo file không tồn tại | Kiểm tra đường dẫn tính từ thư mục đang chạy lệnh. Với tên chứa khoảng trắng, nhập cả đường dẫn sau `/send` mà không thêm dấu nháy |
+| Thiếu `udp_peer`, `customtkinter` hoặc `PIL` | Kiểm tra các module nằm cùng thư mục và cài thư viện bằng đúng trình Python ở mục 1 |
 
-### Giao thức TCP dùng chung
+## 6. Giới hạn hiện tại
 
-GUI và CLI có thể chat và gửi file cho nhau. UDP vẫn dùng để tìm peer.
-
-- Chat mở bằng `HI|tên|cổng|`, gửi nhiều tin `MSG|số_byte|nội_dung_UTF8` trên cùng kết nối và đóng bằng `BYE|` hoặc đóng socket.
-- GUI gửi thêm `META|số_byte|JSON` ngay trước MSG để giữ mã tin, thời gian, tên và trích dẫn. `EVENT|số_byte|JSON` mang trạng thái gõ và cảm xúc. CLI chỉ hiển thị nội dung chat.
-- Mỗi file dùng một kết nối riêng. Sau `FILE|tên_file|kích_thước|cổng|người_gửi|`, bên gửi chờ `ACCEPT|` hoặc `DECLINE|`. GUI chờ tối đa 120 giây để người dùng quyết định. CLI tự nhận vào `Downloads/`.
-- Sau khi được chấp nhận, bên gửi truyền đúng số byte nhị phân đã khai báo. Bên nhận đổi tên file `.part` và trả `DONE|`. Hủy bằng cách đóng kết nối file.
-
-## 6. Giới hạn đã biết
-- Không giới hạn kích thước file nhận được.
-- Chỉ hoạt động trong một mạng LAN/Wi-Fi hoặc mạng ảo; không hỗ trợ kết nối qua Internet.
-- Dùng cùng phiên bản trên cả hai máy vì giao thức đã thay đổi.
-- Bản CLI không tự dò cổng: cổng mặc định là 5001 và cổng được chọn phải còn trống.
+- Khi GUI chủ động mở chat với CLI, tin trả lời từ CLI có thể mang tên người gửi dạng `IP:cổng` trong phần trích dẫn. CLI gửi `MSG` không kèm `META`, nên GUI dùng tên đã lưu trên kết nối.
+- Trạng thái online dựa trên UDP. Nếu mất các gói `HELLO` đủ lâu, peer có thể biến mất khỏi danh sách dù kết nối TCP vẫn hoạt động.
+- Ứng dụng chưa xác thực peer hay mã hóa nội dung truyền. CLI tự nhận file và ứng dụng không đặt giới hạn dung lượng file. Chỉ nên chạy trong mạng tin cậy và kiểm tra dung lượng trống trước khi nhận.
+- `DONE|` xác nhận bên nhận đã lưu đủ số byte. Ứng dụng chưa tự so sánh mã băm của hai bản.

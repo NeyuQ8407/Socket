@@ -180,8 +180,6 @@ Hai dòng mã băm phải giống hệt nhau. Trên Linux/macOS dùng `sha256sum
 | Có IP lạ (ví dụ `26.x.x.x`) trong danh sách | Đang dùng mạng ảo (Hamachi, Radmin VPN) | Bình thường; hai máy cùng mạng ảo vẫn thấy nhau |
 
 ## 6. Giới hạn đã biết
-
-- Chưa kiểm tra mã băm tự động khi nhận file; cần tự so sánh như mục 4.4.
 - Không giới hạn kích thước file nhận được.
 - Chỉ hoạt động trong một mạng LAN/Wi-Fi hoặc mạng ảo; không hỗ trợ kết nối qua Internet.
 - CLI và GUI dùng hai giao thức khác nhau, không tương thích.
